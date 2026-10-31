@@ -95,6 +95,7 @@ export class MobileInputManager {
   private punchJustPressed = false;
   private kickJustPressed = false;
   private nitroJustPressed = false;
+  private blockDown = false;
 
   private onBackgroundTap: (() => void) | null = null;
 
@@ -119,6 +120,10 @@ export class MobileInputManager {
 
   wasKickPressed(): boolean {
     return this.kickJustPressed;
+  }
+
+  isBlockHeld(): boolean {
+    return this.blockDown;
   }
 
   wasNitroPressed(): boolean {
@@ -181,6 +186,12 @@ export class MobileInputManager {
       "KICK",
       () => (this.kickJustPressed = true),
     );
+    const block = this.buildPedal(
+      `width:56px;height:56px;bottom:${actionY + 66}px;left:22px;background:rgba(240,200,60,0.28);border-color:#f0c83c;font-size:11px`,
+      "BLOCK",
+      () => (this.blockDown = true),
+      () => (this.blockDown = false),
+    );
     const nitro = this.buildPedal(
       `width:56px;height:56px;bottom:${actionY}px;left:150px;background:rgba(61,220,132,0.28);border-color:#3ddc84;font-size:11px`,
       "NITRO",
@@ -190,9 +201,9 @@ export class MobileInputManager {
     const fullscreenButton = this.buildFullscreenButton();
 
     // Fullscreen is deliberately left out — it stays usable while paused.
-    this.lockableControls = [gas, brake, punch, kick, nitro];
+    this.lockableControls = [gas, brake, punch, kick, block, nitro];
 
-    root.append(gas, brake, punch, kick, nitro, fullscreenButton);
+    root.append(gas, brake, punch, kick, block, nitro, fullscreenButton);
     document.body.appendChild(root);
 
     this.mountFullscreen();

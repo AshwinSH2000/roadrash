@@ -12,6 +12,7 @@ const STEER_LEFT_KEYS = ["KeyA", "ArrowLeft"];
 const STEER_RIGHT_KEYS = ["KeyD", "ArrowRight"];
 const PUNCH_KEY = "KeyP";
 const KICK_KEY = "KeyK";
+const BLOCK_KEY = "KeyL";
 const NITRO_KEY = "KeyN";
 const HYPER_KEY = "KeyV";
 /** Test feature: hold with a direction to drift. Deliberately not shown anywhere on screen. */
@@ -49,6 +50,7 @@ export class PlayerController implements Driver {
     if (this.input.wasJustPressed(KICK_KEY) || (this.mobile?.wasKickPressed() ?? false)) {
       this.combat.request(this.self, AttackKind.KICK);
     }
+    this.combat.setBlock(this.self, this.input.isDown(BLOCK_KEY) || (this.mobile?.isBlockHeld() ?? false));
     if (this.input.wasJustPressed(NITRO_KEY) || (this.mobile?.wasNitroPressed() ?? false)) {
       this.nitro.tryActivate();
     }

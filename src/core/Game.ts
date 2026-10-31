@@ -95,6 +95,8 @@ const DEBUG_KNOCKDOWN_IMPULSE = 250;
  * finish line. The ragdoll inherits the bike's velocity, so speed is what
  * makes that tumble so violent.
  */
+/** Duck fully down or up in 1 / DUCK_RATE seconds. */
+const DUCK_RATE = 9;
 const DEBUG_JUMP_SPEED = 245 / 3.6;
 /**
  * Upward launch speed of the J-key jump, in m/s. Read off a telemetry log
@@ -163,6 +165,8 @@ export class Game {
   private lastStartLight = "off";
   /** Whether each rider's strike was in its active phase last frame, to sound the swing once. */
   private readonly wasSwinging = new Map<Racer, boolean>();
+  private readonly duckAmount = new Map<Racer, number>();
+  private readonly overDuckAmount = new Map<Racer, number>();
 
   private finishedCount = 0;
   /**
@@ -672,7 +676,10 @@ export class Game {
       progress: raced / this.track.raceLength,
       standings,
       nitro: { charge: this.nitro.charge, state: this.nitro.current },
-      combat: combat.kind === null ? null : { kind: combat.kind, phase: combat.phase, cooldown: combat.cooldown },
+      combat:
+        combat.kind === null && !combat.blocking
+          ? null
+          : { kind: combat.kind, phase: combat.phase, cooldown: combat.cooldown, blocking: combat.blocking },
       recovering: !player.rider.isRiding,
       secondsToDnf:
         this.flow.isRacing && firstFinish !== null
@@ -919,6 +926,11 @@ export class Game {
 
   /** Reports a landed hit — a sound, and a line in the console for tuning. */
   private onHit(hit: HitEvent): void {
+    if (hit.blocked) {
+      const blockGain = Math.max(0, 1 - hit.victim.bike.worldPosition.distanceTo(this.player.bike.worldPosition) / 60);
+      this.engineAudio.playPunch(blockGain * 0.6);
+      return;
+    }
     this.engineAudio.playImpact(hit.impulse / ATTACKS[hit.kind].knockback);
     // Quieter the further the fight is from the player's bike.
     const gain = Math.max(0, 1 - hit.victim.bike.worldPosition.distanceTo(this.player.bike.worldPosition) / 60);
@@ -932,7 +944,7 @@ export class Game {
   }
 
   /** Drives each rider's baton swing / standing kick from their combat state. */
-  private syncStrikeVisuals(): void {
+  private syncStrikeVisuals(frameDelta: number): void {
     for (const racer of this.racers) {
       const snapshot = this.combat.snapshot(racer);
       const swinging = snapshot.phase === AttackPhase.ACTIVE && snapshot.kind !== null;
@@ -941,6 +953,18 @@ export class Game {
         this.engineAudio.playWhoosh(snapshot.kind === AttackKind.KICK, gain);
       }
       this.wasSwinging.set(racer, swinging);
+      // Eased so the duck reads as a movement rather than a snap.
+      const duck = this.duckAmount.get(racer) ?? 0;
+      const nextDuck = snapshot.guarding
+        ? Math.min(1, duck + DUCK_RATE * frameDelta)
+        : Math.max(0, duck - DUCK_RATE * frameDelta);
+      this.duckAmount.set(racer, nextDuck);
+      racer.rider.setDuck(nextDuck);
+      const over = this.overDuckAmount.get(racer) ?? 0;
+      const nextOver = snapshot.overDuck
+        ? Math.min(1, over + DUCK_RATE * frameDelta)
+        : Math.max(0, over - DUCK_RATE * frameDelta);
+      this.overDuckAmount.set(racer, nextOver);
       if (snapshot.phase === AttackPhase.IDLE || snapshot.kind === null) {
         racer.rider.setAttack(null, 0, 0, ATTACKS[AttackKind.PUNCH]);
         continue;
@@ -950,7 +974,7 @@ export class Game {
       // With no target in reach `side` is 0; throw on the side the rider is
       // leaning toward so the swing still reads as intent.
       const side = snapshot.side !== 0 ? snapshot.side : racer.bike.leanAngle >= 0 ? 1 : -1;
-      racer.rider.setAttack(snapshot.kind, side, elapsed, definition);
+      racer.rider.setAttack(snapshot.kind, side, elapsed, definition, nextOver);
     }
   }
 
@@ -1228,7 +1252,7 @@ export class Game {
     }
     focusSunOn(this.sunLight, this.player.rider.cameraPosition);
     positionSkyDome(this.skyDome, this.camera.position);
-    this.syncStrikeVisuals();
+    this.syncStrikeVisuals(frameDelta);
     this.updateAudio();
     this.updateHud();
     if (this.flow.current === RacePhase.FINISHED) {

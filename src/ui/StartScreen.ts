@@ -61,6 +61,7 @@ const CONTROLS: readonly [string, string][] = [
   ["A / D", "steer"],
   ["P", "punch"],
   ["K", "kick"],
+  ["L (hold)", "block"],
   ["N", "nitro"],
   ["Q / E", "shift down/up (manual)"],
   ["T", "manual ⇄ automatic"],

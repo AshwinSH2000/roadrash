@@ -5,6 +5,7 @@ import {
   ATTACKS,
   AttackKind,
   attackDuration,
+  GUARD,
   type AttackDefinition,
 } from "./AttackDefinitions";
 
@@ -40,6 +41,14 @@ interface AttackState {
   side: number;
   /** Who this attack may land on; null means anyone. See `request`. */
   canHit: ((victim: Racer) => boolean) | null;
+  /** Whether the rider is holding block, and how long it has been up. */
+  /** Extra recovery after being blocked. */
+  stagger: number;
+  guardHeld: boolean;
+  guardUp: boolean;
+  guardTime: number;
+  /** Seconds until the guard may be raised again. */
+  guardCooldown: number;
 }
 
 export interface CombatSnapshot {
@@ -48,6 +57,12 @@ export interface CombatSnapshot {
   side: number;
   /** Seconds until another attack may be started. */
   cooldown: number;
+  /** True while the guard is raised and able to stop a strike. */
+  blocking: boolean;
+  /** True from the moment block is pressed, before the guard is up; drives the duck. */
+  guarding: boolean;
+  /** The strike's target has their guard coming up or raised (or already absorbed it), so it should be thrown high. */
+  overDuck: boolean;
 }
 
 /** A landed hit, reported so callers can play sounds or log it. */
@@ -57,6 +72,8 @@ export interface HitEvent {
   kind: AttackKind;
   impulse: number;
   closingSpeed: number;
+  /** The victim's guard stopped it; no knockback was applied. */
+  blocked: boolean;
 }
 
 export class CombatSystem {
@@ -80,6 +97,11 @@ export class CombatSystem {
         hasConnected: false,
         side: 0,
         canHit: null,
+        stagger: 0,
+        guardHeld: false,
+        guardUp: false,
+        guardTime: 0,
+        guardCooldown: 0,
       });
     }
   }
@@ -98,6 +120,8 @@ export class CombatSystem {
     const state = this.states.get(racer);
     if (!state) return false;
     if (state.phase !== AttackPhase.IDLE) return false;
+    // Hands are busy holding the guard.
+    if (state.guardHeld) return false;
     if (!racer.rider.isRiding || racer.hasFinished) return false;
 
     state.definition = ATTACKS[kind];
@@ -105,33 +129,66 @@ export class CombatSystem {
     state.elapsed = 0;
     state.hasConnected = false;
     state.side = 0;
+    state.stagger = 0;
     state.canHit = canHit ?? null;
     return true;
   }
 
+  /**
+   * Holds or releases the guard. Call every step with the current button
+   * state. Raising is refused mid-attack or while the guard is on cooldown;
+   * the hold has to be released and pressed again after it times out.
+   */
+  setBlock(racer: Racer, held: boolean): void {
+    const state = this.states.get(racer);
+    if (!state) return;
+    if (!held) {
+      if (state.guardHeld) this.dropGuard(state, GUARD.cooldown);
+      return;
+    }
+    if (state.guardHeld) return;
+    if (state.phase !== AttackPhase.IDLE || state.guardCooldown > 0) return;
+    if (!racer.rider.isRiding || racer.hasFinished) return;
+    state.guardHeld = true;
+    state.guardUp = false;
+    state.guardTime = 0;
+  }
+
+  isBlocking(racer: Racer): boolean {
+    return this.states.get(racer)?.guardUp ?? false;
+  }
+
   snapshot(racer: Racer): CombatSnapshot {
     const state = this.states.get(racer);
+    const blocking = state?.guardUp ?? false;
+    const guarding = state?.guardHeld ?? false;
     if (!state || !state.definition) {
-      return { phase: AttackPhase.IDLE, kind: null, side: 0, cooldown: 0 };
+      return { phase: AttackPhase.IDLE, kind: null, side: 0, cooldown: 0, blocking, guarding, overDuck: false };
     }
     // Before the hit resolves `side` is unknown; predict it with the same
     // targeting, so the swing starts toward whoever it is about to land on.
-    const side =
-      state.side === 0 && state.phase === AttackPhase.WINDUP && racer.rider.isRiding
-        ? this.pickTarget(racer, state).side
-        : state.side;
+    const predicting = state.side === 0 && state.phase === AttackPhase.WINDUP && racer.rider.isRiding;
+    const predicted = predicting ? this.pickTarget(racer, state) : null;
+    const side = predicted ? predicted.side : state.side;
+    const overDuck =
+      state.stagger > 0 || (predicted?.best ? (this.states.get(predicted.best)?.guardHeld ?? false) : false);
     return {
       phase: state.phase,
       kind: state.definition.kind,
       side,
-      cooldown: Math.max(0, attackDuration(state.definition) - state.elapsed),
+      cooldown: Math.max(0, attackDuration(state.definition) + state.stagger - state.elapsed),
+      blocking,
+      guarding,
+      overDuck,
     };
   }
 
   tick(dtSeconds: number): void {
     for (const racer of this.field) {
       const state = this.states.get(racer);
-      if (!state || !state.definition) continue;
+      if (!state) continue;
+      this.tickGuard(racer, state, dtSeconds);
+      if (!state.definition) continue;
 
       // Being knocked off cancels whatever you were throwing — you no longer
       // have a bike to throw it from.
@@ -150,7 +207,7 @@ export class CombatSystem {
       } else if (state.elapsed < windup + active) {
         state.phase = AttackPhase.ACTIVE;
         if (!state.hasConnected) this.resolveStrike(racer, state);
-      } else if (state.elapsed < attackDuration(state.definition)) {
+      } else if (state.elapsed < attackDuration(state.definition) + state.stagger) {
         state.phase = AttackPhase.RECOVERY;
       } else {
         this.reset(state);
@@ -160,7 +217,30 @@ export class CombatSystem {
 
   /** Cancels every attack in progress — for a race restart. */
   resetAll(): void {
-    for (const state of this.states.values()) this.reset(state);
+    for (const state of this.states.values()) {
+      this.reset(state);
+      this.dropGuard(state, 0);
+      state.guardCooldown = 0;
+    }
+  }
+
+  private tickGuard(racer: Racer, state: AttackState, dt: number): void {
+    state.guardCooldown = Math.max(0, state.guardCooldown - dt);
+    if (!state.guardHeld) return;
+    if (!racer.rider.isRiding || racer.hasFinished) {
+      this.dropGuard(state, 0);
+      return;
+    }
+    state.guardTime += dt;
+    state.guardUp = state.guardTime >= GUARD.raise;
+    if (state.guardTime >= GUARD.maxHold) this.dropGuard(state, GUARD.cooldown);
+  }
+
+  private dropGuard(state: AttackState, cooldown: number): void {
+    state.guardHeld = false;
+    state.guardUp = false;
+    state.guardTime = 0;
+    state.guardCooldown = Math.max(state.guardCooldown, cooldown);
   }
 
   private reset(state: AttackState): void {
@@ -170,6 +250,7 @@ export class CombatSystem {
     state.hasConnected = false;
     state.side = 0;
     state.canHit = null;
+    state.stagger = 0;
   }
 
   /** The nearest valid rider inside the attacker's strike cone, and which side of the attacker they're on. */
@@ -229,6 +310,23 @@ export class CombatSystem {
     if (!best) return;
     state.hasConnected = true;
 
+    const victimState = this.states.get(best);
+    if (victimState?.guardUp) {
+      // Absorbed: the victim stays on the bike, the attacker is left
+      // swinging at nothing for longer, and the guard needs a moment.
+      state.stagger = definition.blockedStagger;
+      this.dropGuard(victimState, definition.guardCooldown);
+      this.onHit?.({
+        attacker,
+        victim: best,
+        kind: definition.kind,
+        impulse: 0,
+        closingSpeed: 0,
+        blocked: true,
+      });
+      return;
+    }
+
     // Closing speed along the line between them: positive when converging.
     const attackerVelocity = bike.controller.chassisBody.linvel();
     const victimVelocity = best.bike.controller.chassisBody.linvel();
@@ -256,6 +354,7 @@ export class CombatSystem {
       kind: definition.kind,
       impulse: strength,
       closingSpeed,
+      blocked: false,
     });
   }
 }

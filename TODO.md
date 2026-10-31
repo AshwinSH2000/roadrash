@@ -3,7 +3,8 @@
 No moving traffic (decided earlier). Game stays browser-only.
 
 ## Gameplay
-- [ ] Combat depth: more weapons (chain, bat, kick), per-weapon damage and reach, block/dodge
+- [ ] Combat depth: more weapons (chain, bat, kick), per-weapon damage and reach
+- [x] Block/duck: hold L, guard stops a strike, attacker staggered, duck pose (bots don't block yet)
 - [ ] Cops: chase and bust mechanic, fines, escape
 - [ ] Progression: career mode with money, bike shop, upgrades (engine, tyres, armour), repair costs
 - [ ] Bike health: rash riding (hard crashes, wall scrapes, hits, drifting abuse) lowers bike health; lower health cuts max speed. Repair in bike shop (ties to career mode)

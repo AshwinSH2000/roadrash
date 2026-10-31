@@ -44,6 +44,10 @@ export interface AttackDefinition {
    * closing, not the main effect.
    */
   closingSpeedBonus: number;
+  /** Extra seconds the attacker is stuck recovering when this strike is blocked. */
+  blockedStagger: number;
+  /** Seconds the blocker's guard stays down after absorbing this strike. */
+  guardCooldown: number;
 }
 
 export const PUNCH: AttackDefinition = {
@@ -60,6 +64,8 @@ export const PUNCH: AttackDefinition = {
   arc: THREE.MathUtils.degToRad(58),
   knockback: 240,
   closingSpeedBonus: 0.02,
+  blockedStagger: 0.5,
+  guardCooldown: 0.4,
 };
 
 export const KICK: AttackDefinition = {
@@ -73,6 +79,8 @@ export const KICK: AttackDefinition = {
   arc: THREE.MathUtils.degToRad(44),
   knockback: 420,
   closingSpeedBonus: 0.03,
+  blockedStagger: 0.8,
+  guardCooldown: 1.0,
 };
 
 export const ATTACKS: Record<AttackKind, AttackDefinition> = {
@@ -84,3 +92,18 @@ export const ATTACKS: Record<AttackKind, AttackDefinition> = {
 export function attackDuration(definition: AttackDefinition): number {
   return definition.windup + definition.active + definition.recovery;
 }
+
+/**
+ * The guard. Raising it takes a beat, so it has to be read in advance — a
+ * strike already landing finds it still coming up. It can't be held forever
+ * and it drops for a while after soaking a hit, so it answers a corner you
+ * can't steer out of, not a fight you can sit in.
+ */
+export const GUARD = {
+  /** Seconds from pressing block to the guard being able to stop a strike. */
+  raise: 0.08,
+  /** Longest the guard can be held before it drops on its own. */
+  maxHold: 1.0,
+  /** Seconds before it can be raised again after being lowered by choice or timeout. */
+  cooldown: 0.35,
+};

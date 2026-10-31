@@ -7,7 +7,7 @@ import { Bike } from "../src/entities/Bike";
 import { Racer } from "../src/entities/Racer";
 import { RiderStateMachine } from "../src/entities/RiderStateMachine";
 import { CombatSystem, AttackPhase, type HitEvent } from "../src/combat/CombatSystem";
-import { AttackKind, ATTACKS, attackDuration } from "../src/combat/AttackDefinitions";
+import { AttackKind, ATTACKS, GUARD, attackDuration } from "../src/combat/AttackDefinitions";
 import { FIXED_DT } from "../src/core/Clock";
 import { LOCAL_RIGHT } from "../src/utils/Directions";
 
@@ -261,6 +261,40 @@ async function main(): Promise<void> {
   );
   if (!victimDown) failures.push("A landed hit did not knock the victim off.");
   if (!attackerUp) failures.push("The attacker fell off their own attack.");
+
+  // --- 7. Block -----------------------------------------------------------
+  // Guard raised in time stops the strike; raised too late does not.
+  const guarded = await build(1.8, 0);
+  guarded.combat.setBlock(guarded.victim, true);
+  guarded.combat.request(guarded.attacker, AttackKind.KICK);
+  for (let i = 0; i < 70; i++) {
+    guarded.combat.setBlock(guarded.victim, true);
+    guarded.step();
+  }
+  const stopped = guarded.victim.rider.isRiding && guarded.hits.length === 1 && guarded.hits[0].blocked;
+  console.log(`\nkick into raised guard  blocked: ${stopped}`);
+  if (!stopped) failures.push("A raised guard did not stop the kick.");
+  const late = await build(1.8, 0);
+  late.combat.request(late.attacker, AttackKind.KICK);
+  const strikeStep = Math.floor(ATTACKS[AttackKind.KICK].windup / FIXED_DT) + 1;
+  for (let i = 0; i < strikeStep + 10; i++) {
+    if (i === strikeStep - 1) late.combat.setBlock(late.victim, true);
+    late.step();
+  }
+  const lateHit = !late.victim.rider.isRiding;
+  console.log(`guard raised during strike (too late): victim knocked off: ${lateHit}`);
+  if (!lateHit) failures.push("A guard raised on the strike frame still blocked.");
+
+  // Guard drops after max hold, then cools down.
+  const hold = await build(8, 0);
+  const holdSteps = Math.ceil((GUARD.maxHold + 0.2) / FIXED_DT);
+  for (let i = 0; i < holdSteps; i++) {
+    hold.combat.setBlock(hold.victim, true);
+    hold.step();
+  }
+  const dropped = !hold.combat.isBlocking(hold.victim);
+  console.log(`guard held past ${GUARD.maxHold}s: still up: ${!dropped}`);
+  if (!dropped) failures.push("Guard stayed up past max hold.");
 
   console.log("");
   if (failures.length > 0) {

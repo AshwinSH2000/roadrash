@@ -18,6 +18,12 @@ import { createLimbPose, createRiderCharacter, type RiderCharacter, type RiderPo
 export const HIP = new THREE.Vector3(0, -0.1, -0.4);
 const LEAN_DEGREES = 35;
 const STAND_LEAN_DEGREES = 50;
+/** Ducking: chest nearly flat on the tank, hips dropped to match. */
+const DUCK_LEAN_DEGREES = 78;
+const DUCK_DROP = 0.1;
+/** How much higher a strike is thrown when its target has ducked, in metres. */
+const OVER_DUCK_PUNCH = 0.35;
+const OVER_DUCK_KICK = 0.4;
 
 const TORSO_LENGTH = 0.5;
 const UPPER_ARM = 0.29;
@@ -581,10 +587,14 @@ export class RiderModel {
   /** -1 or +1: which x side (rider's left = +1) the thrown limb is on. */
   private attackSign = 0;
   private attackTime = 0;
+  /** 0..1: the target is ducking, so the strike is thrown high and passes over them. */
+  private overDuck = 0;
   private timing: AttackTiming = { windup: 0.3, active: 0.1, recovery: 0.3 };
 
   // Posture, recomputed from the attack each update.
   private stand = 0;
+  /** 0..1: how far the rider has ducked down over the tank. */
+  private duck = 0;
   private twist = 0;
   private sway = 0;
   private batonShown = false;
@@ -724,19 +734,27 @@ export class RiderModel {
     if (this.eyeAnchor) this.eyeAnchor.userData.yaw = p.headYaw;
   }
 
+  /** Ducks the rider down flat over the tank; 0 sits up normally, 1 is fully tucked. */
+  setDuck(amount: number): void {
+    if (Math.abs(amount - this.duck) < 1e-3) return;
+    this.duck = amount;
+    this.update();
+  }
+
   /**
    * Plays an attack at `elapsed` seconds in. `side` follows `Bike.setStrike`:
    * +1 throws to the bike's right (-X), -1 to its left. `kind` null returns
    * the rider to the plain ride pose.
    */
-  setAttack(kind: StrikeKind | null, side: number, elapsed: number, timing: AttackTiming): void {
+  setAttack(kind: StrikeKind | null, side: number, elapsed: number, timing: AttackTiming, overDuck = 0): void {
     const active = kind !== null && side !== 0;
     const nextKind = active ? kind : null;
     const sign = active ? -Math.sign(side) : 0;
-    if (nextKind === this.attackKind && sign === this.attackSign && Math.abs(elapsed - this.attackTime) < 1e-4) return;
+    if (nextKind === this.attackKind && sign === this.attackSign && Math.abs(elapsed - this.attackTime) < 1e-4 && Math.abs(overDuck - this.overDuck) < 1e-3) return;
     this.attackKind = nextKind;
     this.attackSign = sign;
     this.attackTime = elapsed;
+    this.overDuck = overDuck;
     this.timing = timing;
     this.update();
   }
@@ -867,8 +885,8 @@ export class RiderModel {
 
     const belt = this.a.set(s * 0.1, this.hipCentre.y + 0.12, this.hipCentre.z + 0.2);
     const cock = this.b.copy(this.top).add(this.scratch.set(s * 0.3, 0.3, -0.2));
-    const impact = this.c.set(s * 0.62, this.top.y - 0.25, 0.3);
-    const follow = this.scratch.set(s * 0.62, this.top.y - 0.55, 0.45);
+    const impact = this.c.set(s * 0.62, this.top.y - 0.25 + OVER_DUCK_PUNCH * this.overDuck, 0.3);
+    const follow = this.scratch.set(s * 0.62, this.top.y - 0.55 + OVER_DUCK_PUNCH * this.overDuck, 0.45);
 
     if (e < draw) {
       out.lerpVectors(grip, belt, smooth(seg(e, 0, draw)));
@@ -903,7 +921,7 @@ export class RiderModel {
     const end = W + A;
 
     const chamber = this.a.set(s * 0.28, this.hip.y - 0.1, this.hip.z + 0.5);
-    const impact = this.b.set(s * 1.12, this.hip.y - 0.05, this.hip.z + 0.22);
+    const impact = this.b.set(s * 1.12, this.hip.y - 0.05 + OVER_DUCK_KICK * this.overDuck, this.hip.z + 0.22);
 
     if (e < 0.35 * W) {
       out.copy(peg);
@@ -952,9 +970,9 @@ export class RiderModel {
   private update(): void {
     this.computePosture();
 
-    const lean = THREE.MathUtils.degToRad(lerp(LEAN_DEGREES, STAND_LEAN_DEGREES, this.stand));
+    const lean = THREE.MathUtils.degToRad(lerp(lerp(LEAN_DEGREES, STAND_LEAN_DEGREES, this.stand), DUCK_LEAN_DEGREES, this.duck));
     // Standing on the pegs lifts and shifts the hips; sway shifts them sideways.
-    this.hipCentre.copy(HIP).add(this.scratch.set(this.sway * 0.06, STAND_RISE * this.stand, -STAND_BACK * this.stand));
+    this.hipCentre.copy(HIP).add(this.scratch.set(this.sway * 0.06, STAND_RISE * this.stand - DUCK_DROP * this.duck, -STAND_BACK * this.stand));
     this.placeBody(lean, this.twist, this.sway);
 
     // sign = +1 left (+X), -1 right (-X).

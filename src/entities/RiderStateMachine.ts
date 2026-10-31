@@ -150,8 +150,13 @@ export class RiderStateMachine {
   }
 
   /** Plays the seated rider's baton swing or standing kick; see `RiderModel.setAttack`. */
-  setAttack(kind: StrikeKind | null, side: number, elapsed: number, timing: AttackTiming): void {
-    if (this.state === RiderState.RIDING) this.model.setAttack(kind, side, elapsed, timing);
+  setAttack(kind: StrikeKind | null, side: number, elapsed: number, timing: AttackTiming, overDuck = 0): void {
+    if (this.state === RiderState.RIDING) this.model.setAttack(kind, side, elapsed, timing, overDuck);
+  }
+
+  /** Ducks the seated rider over the tank; see `RiderModel.setDuck`. */
+  setDuck(amount: number): void {
+    if (this.state === RiderState.RIDING) this.model.setDuck(amount);
   }
 
   get current(): RiderState {

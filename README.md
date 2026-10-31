@@ -84,6 +84,7 @@ falls back to plain HTTP for desktop use.
 | A / D, ← / →| Steer                                      |
 | P           | Punch                                      |
 | K           | Kick                                       |
+| L (hold)    | Block (stops a strike; brief hold, then cooldown) |
 | N           | Nitro                                      |
 | Q / E       | Shift down / up (manual transmission only) |
 | T           | Toggle manual ⇄ automatic transmission     |

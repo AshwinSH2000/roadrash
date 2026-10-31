@@ -76,7 +76,7 @@ export interface HudData {
   progress: number;
   standings: readonly HudStanding[];
   nitro: { charge: number; state: NitroState };
-  combat: { kind: AttackKind; phase: AttackPhase; cooldown: number } | null;
+  combat: { kind: AttackKind | null; phase: AttackPhase; cooldown: number; blocking: boolean } | null;
   /** True while the player is off the bike, so the HUD can say so. */
   recovering: boolean;
   /** Seconds left before a DNF, or null while nobody has finished. */
@@ -314,7 +314,9 @@ export class HUD {
 
     if (d.recovering) {
       this.status.textContent = "GET BACK ON THE BIKE";
-    } else if (d.combat && d.combat.phase !== AttackPhase.IDLE) {
+    } else if (d.combat?.blocking) {
+      this.status.textContent = "BLOCK";
+    } else if (d.combat && d.combat.kind !== null && d.combat.phase !== AttackPhase.IDLE) {
       this.status.textContent = `${d.combat.kind.toUpperCase()}  ${d.combat.phase}`;
     } else {
       this.status.textContent = "";

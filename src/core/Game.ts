@@ -2,6 +2,7 @@ import * as THREE from "three";
 import GUI from "lil-gui";
 import { createSceneSetup, focusSunOn, positionSkyDome } from "../render/SceneSetup";
 import { PhysicsWorld } from "../physics/PhysicsWorld";
+import type { LoadingScreen } from "../ui/LoadingScreen";
 import { SurfaceRegistry } from "../physics/TerrainMaterial";
 import { FIXED_DT, FixedStepAccumulator } from "./Clock";
 import { InputManager } from "./InputManager";
@@ -105,6 +106,16 @@ const DEBUG_JUMP_SPEED = 245 / 3.6;
  */
 const BIKE_JUMP_SPEED = 13;
 
+/** Everything built before the constructor runs, so the loading bar can advance between stages. */
+interface PrebuiltWorld {
+  track: TrackDefinition;
+  surfaces: SurfaceRegistry;
+  builtTrack: BuiltTrack;
+  lamps: LampRegistry;
+  postProcessing: PostProcessing | null;
+  precipitation: Precipitation | null;
+}
+
 export class Game {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
@@ -115,7 +126,7 @@ export class Game {
   /** Phase 9: bloom + SSAO, "high" preset only. Null means render straight to the canvas. */
   private readonly postProcessing: PostProcessing | null;
 
-  private readonly surfaces = new SurfaceRegistry();
+  private readonly surfaces: SurfaceRegistry;
   private readonly track: TrackDefinition;
   private readonly builtTrack: BuiltTrack;
 
@@ -200,6 +211,7 @@ export class Game {
     physics: PhysicsWorld,
     assets: LoadedAssets,
     choice: StartChoice,
+    pre: PrebuiltWorld,
   ) {
     this.scene = setup.scene;
     this.camera = setup.camera;
@@ -211,27 +223,17 @@ export class Game {
     // The course from the start screen, or a random one; `?track=Name` on
     // the URL preselects it there.
     const query = new URLSearchParams(window.location.search);
-    const layout = pickTrack(choice.track);
     this.aiCombatSettings.botsAttackPlayer = query.get("botsAttack") === "1";
     // `?autopilot=1` starts with the bike driving itself — dev only, for
     // watching a whole race (and its end screen) without a hand on the keys.
     const startOnAutopilot = import.meta.env.DEV && query.get("autopilot") === "1";
-    this.track = new TrackDefinition(layout);
-    console.info(
-      `[track] "${layout.name}" — ${layout.description} (quality: ${choice.quality}, transmission: ${choice.transmission})`,
-    );
-    const lamps: LampRegistry = { lit: choice.dayMode === "night", positions: [] };
-    this.builtTrack = buildTrack(this.physics, this.scene, this.track, this.surfaces, lamps);
+    this.track = pre.track;
+    this.surfaces = pre.surfaces;
+    this.builtTrack = pre.builtTrack;
+    this.postProcessing = pre.postProcessing;
+    this.precipitation = pre.precipitation;
+    const lamps = pre.lamps;
     this.stunts = new StuntSystem(this.track);
-
-    const quality = QUALITY_PRESETS[choice.quality];
-    const hills = buildHills(this.track, quality, groundFillHeight(this.track));
-    this.scene.add(hills.group);
-    this.scene.add(buildScenery(this.track, quality, hills.heightAt, lamps).group);
-    this.scene.add(buildClouds(this.track, quality, lookFor(choice).cloudTint).group);
-    this.postProcessing = quality.postProcessing
-      ? createPostProcessing(this.renderer, this.scene, this.camera)
-      : null;
     window.addEventListener("resize", () => {
       this.postProcessing?.resize(window.innerWidth, window.innerHeight);
     });
@@ -242,26 +244,6 @@ export class Game {
 
     this.assets = assets;
     this.buildBikeVisualsFactory();
-    // The skinned rider, when rider.glb is present; every rider made after this wears it.
-    const riderAsset = assets.get("rider");
-    try {
-      setRiderCharacter(riderAsset ? riderAsset.scene : null);
-    } catch (error) {
-      console.error(`[assets] rider model could not be used, keeping the procedural rider.\n${String(error)}`);
-      setRiderCharacter(null);
-    }
-
-    // Fans at the start and finish lines wear the rider model, so they come after it is registered.
-    this.scene.add(buildSpectators(this.track, []));
-    // Season. Winter whitens everything built so far (not the bikes, made next) and snows;
-    // rain only falls. Both streak past a box that follows the camera.
-    if (choice.season === "winter") {
-      applySnow(this.scene);
-    }
-    if (choice.season !== "summer") {
-      this.precipitation = new Precipitation(choice.season === "winter" ? "snow" : "rain", quality, choice.dayMode === "night");
-      this.scene.add(this.precipitation.object);
-    }
 
     this.input = new InputManager();
     this.mobileInput = new MobileInputManager();
@@ -343,15 +325,92 @@ export class Game {
         `(switch top-right, or ?botsAttack=1).`,
     );
 
+  }
+
+  /** Starts the frame loop; called once the loading screen has reached 100%. */
+  begin(): void {
     window.requestAnimationFrame(this.tick);
   }
 
-  static async bootstrap(container: HTMLElement, choice: StartChoice): Promise<Game> {
+  static async bootstrap(container: HTMLElement, choice: StartChoice, loading?: LoadingScreen): Promise<Game> {
+    const report = (f: number, label: string): void => loading?.set(f, label);
+    // Yield so the browser paints the bar between the (synchronous) build stages.
+    const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    report(0.02, "Starting engine…");
+    await frame();
     const setup = createSceneSetup(container, QUALITY_PRESETS[choice.quality], { season: choice.season, dayMode: choice.dayMode });
     // Physics and assets are independent, so they load concurrently; assets
     // never reject, so this can't be the thing that stops the game starting.
-    const [physics, assets] = await Promise.all([PhysicsWorld.create(), loadAssets()]);
-    return new Game(setup, physics, assets, choice);
+    // Downloads are ~0..45% of the bar.
+    let assetFraction = 0;
+    const [physics, assets] = await Promise.all([
+      PhysicsWorld.create().then((w) => {
+        report(0.05, "Physics ready…");
+        return w;
+      }),
+      loadAssets((f) => {
+        assetFraction = f;
+        report(0.05 + 0.4 * assetFraction, "Loading models…");
+      }),
+    ]);
+    report(0.45, "Building track…");
+    await frame();
+
+    const { scene } = setup;
+    const quality = QUALITY_PRESETS[choice.quality];
+    const layout = pickTrack(choice.track);
+    const track = new TrackDefinition(layout);
+    console.info(
+      `[track] "${layout.name}" — ${layout.description} (quality: ${choice.quality}, transmission: ${choice.transmission})`,
+    );
+    const lamps: LampRegistry = { lit: choice.dayMode === "night", positions: [] };
+    const surfaces = new SurfaceRegistry();
+    const builtTrack = buildTrack(physics, scene, track, surfaces, lamps);
+    report(0.6, "Raising hills…");
+    await frame();
+    const hills = buildHills(track, quality, groundFillHeight(track));
+    scene.add(hills.group);
+    report(0.7, "Planting scenery…");
+    await frame();
+    scene.add(buildScenery(track, quality, hills.heightAt, lamps).group);
+    scene.add(buildClouds(track, quality, lookFor(choice).cloudTint).group);
+    report(0.78, "Filling the grandstands…");
+    await frame();
+    // The skinned rider, when rider.glb is present; every rider made after this wears it.
+    const riderAsset = assets.get("rider");
+    try {
+      setRiderCharacter(riderAsset ? riderAsset.scene : null);
+    } catch (error) {
+      console.error(`[assets] rider model could not be used, keeping the procedural rider.\n${String(error)}`);
+      setRiderCharacter(null);
+    }
+    // Fans at the start and finish lines wear the rider model, so they come after it is registered.
+    scene.add(buildSpectators(track, []));
+    // Season. Winter whitens everything built so far (not the bikes, made next) and snows;
+    // rain only falls. Both streak past a box that follows the camera.
+    if (choice.season === "winter") applySnow(scene);
+    let precipitation: Precipitation | null = null;
+    if (choice.season !== "summer") {
+      precipitation = new Precipitation(choice.season === "winter" ? "snow" : "rain", quality, choice.dayMode === "night");
+      scene.add(precipitation.object);
+    }
+    const postProcessing = quality.postProcessing
+      ? createPostProcessing(setup.renderer, scene, setup.camera)
+      : null;
+    report(0.86, "Gridding up the riders…");
+    await frame();
+
+    const game = new Game(setup, physics, assets, choice, { track, surfaces, builtTrack, lamps, postProcessing, precipitation });
+    report(0.94, "Compiling shaders…");
+    await frame();
+    try {
+      await setup.renderer.compileAsync(scene, setup.camera);
+    } catch {
+      // Not fatal: shaders then compile on the first frame, as before.
+    }
+    await loading?.finish();
+    game.begin();
+    return game;
   }
 
   /**

@@ -88,6 +88,7 @@ function createLoaders(): Loaders {
 async function loadOne(
   loaders: Loaders,
   url: string,
+  onBytes?: (loaded: number, total: number) => void,
 ): Promise<{ asset: LoadedAsset | null; absent: boolean; error?: string }> {
   let response: Response;
   try {
@@ -108,7 +109,12 @@ async function loadOne(
     return { asset: null, absent: true };
   }
 
-  const buffer = await response.arrayBuffer();
+  let buffer: ArrayBuffer;
+  try {
+    buffer = await readWithProgress(response, onBytes);
+  } catch (error) {
+    return { asset: null, absent: false, error: `network error: ${String(error)}` };
+  }
   try {
     if (url.toLowerCase().endsWith(".fbx")) {
       // FBXLoader is synchronous once it has the bytes. Embedded textures are
@@ -127,13 +133,45 @@ async function loadOne(
   }
 }
 
+/** Reads a response body, reporting bytes as they arrive. Falls back to a plain read without a stream. */
+async function readWithProgress(
+  response: Response,
+  onBytes?: (loaded: number, total: number) => void,
+): Promise<ArrayBuffer> {
+  const total = Number(response.headers.get("content-length")) || 0;
+  if (!onBytes || !response.body) {
+    const buffer = await response.arrayBuffer();
+    onBytes?.(buffer.byteLength, buffer.byteLength);
+    return buffer;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    onBytes(loaded, total);
+  }
+  const out = new Uint8Array(loaded);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  onBytes(loaded, loaded);
+  return out.buffer;
+}
+
 /** Tries each candidate path in turn; the first that exists wins, present-but-broken stops the search. */
 async function loadFirst(
   loaders: Loaders,
   urls: readonly string[],
+  onBytes?: (loaded: number, total: number) => void,
 ): Promise<{ asset: LoadedAsset | null; absent: boolean; error?: string; url?: string }> {
   for (const url of urls) {
-    const result = await loadOne(loaders, url);
+    const result = await loadOne(loaders, url, onBytes);
     if (!result.absent) return { ...result, url };
   }
   return { asset: null, absent: true };
@@ -147,12 +185,28 @@ async function loadFirst(
  * alternative — a failed asset taking down the whole race — would make trying
  * out a candidate model far more expensive than looking at it is worth.
  */
-export async function loadAssets(): Promise<LoadedAssets> {
+export async function loadAssets(onProgress?: (fraction: number) => void): Promise<LoadedAssets> {
   const loaders = createLoaders();
   const keys = Object.keys(ASSET_PATHS) as AssetKey[];
 
+  // Progress is the mean of each file's own fraction; a file with unknown size counts as done when it finishes.
+  const fractions = new Map<AssetKey, number>(keys.map((k) => [k, 0]));
+  const report = (): void => {
+    let sum = 0;
+    for (const f of fractions.values()) sum += f;
+    onProgress?.(sum / keys.length);
+  };
+
   const results = await Promise.all(
-    keys.map(async (key) => ({ key, ...(await loadFirst(loaders, ASSET_PATHS[key])) })),
+    keys.map(async (key) => {
+      const result = await loadFirst(loaders, ASSET_PATHS[key], (loaded, total) => {
+        fractions.set(key, total > 0 ? Math.min(0.99, loaded / total) : 0);
+        report();
+      });
+      fractions.set(key, 1);
+      report();
+      return { key, ...result };
+    }),
   );
 
   const loaded = new Map<AssetKey, LoadedAsset>();

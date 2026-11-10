@@ -1,6 +1,7 @@
 import { Game } from "./core/Game";
 import { showFatalError } from "./core/ErrorOverlay";
 import { showStartScreen } from "./ui/StartScreen";
+import { showLoadingScreen, type LoadingScreen } from "./ui/LoadingScreen";
 import { TRACKS } from "./track/tracks";
 import { isQualityLevel } from "./settings/GraphicsSettings";
 import { isTransmissionMode } from "./physics/Transmission";
@@ -41,6 +42,8 @@ const transmission = query.get("transmission");
 const season = query.get("season");
 const dayMode = query.get("time");
 
+let loading: LoadingScreen | undefined;
+
 showStartScreen({
   trackNames: TRACKS.map((t) => t.name),
   initialTrack: query.get("track"),
@@ -50,7 +53,12 @@ showStartScreen({
   initialDayMode: isDayMode(dayMode) ? dayMode : undefined,
   autostart: query.get("autostart") === "1",
 })
-  .then((choice) => Game.bootstrap(container, choice))
+  .then((choice) => {
+    // Autostart (headless runs) skips the start screen, so it skips this too.
+    loading = query.get("autostart") === "1" ? undefined : showLoadingScreen();
+    return Game.bootstrap(container, choice, loading);
+  })
   .catch((error) => {
+    loading?.remove();
     showFatalError("Failed to start the game", error);
   });

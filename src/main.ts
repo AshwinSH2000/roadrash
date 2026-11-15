@@ -51,6 +51,7 @@ showStartScreen({
   initialTransmission: isTransmissionMode(transmission) ? transmission : undefined,
   initialSeason: isSeason(season) ? season : undefined,
   initialDayMode: isDayMode(dayMode) ? dayMode : undefined,
+  initialPlayerName: query.get("name") ?? undefined,
   autostart: query.get("autostart") === "1",
 })
   .then((choice) => {

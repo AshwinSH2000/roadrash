@@ -6,7 +6,9 @@ import {
 import type { TransmissionMode } from "../physics/Transmission";
 import { DAY_MODES, SEASONS, type DayMode, type Season } from "../render/Environment";
 import { isTouchDevice, requestTiltPermissionFromGesture } from "../core/MobileInputManager";
+import { PLAYER_COLOR, RIDER_COLORS } from "../ai/RiderPersonality";
 import { DISPLAY, MONO, button, el, overlay } from "./dom";
+import { createRiderPicker } from "./RiderPicker";
 
 /**
  * The start screen: pick a quality preset (and, optionally, a course), then
@@ -26,6 +28,29 @@ export interface StartChoice {
   transmission: TransmissionMode;
   season: Season;
   dayMode: DayMode;
+  /** Shown on the position board and the end screen. 1-12 characters; "You" if left empty. */
+  playerName: string;
+  /** The player's jersey and bike colour, 0xRRGGBB — one of `RIDER_COLORS`. */
+  playerColor: number;
+}
+
+const NAME_MAX = 12;
+const STORAGE_NAME = "roadrash.playerName";
+const STORAGE_COLOR = "roadrash.playerColor";
+
+function readStored(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writeStored(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    /* private window or blocked storage: the choice just is not remembered */
+  }
 }
 
 export interface StartScreenOptions {
@@ -35,6 +60,7 @@ export interface StartScreenOptions {
   initialTransmission?: TransmissionMode;
   initialSeason?: Season;
   initialDayMode?: DayMode;
+  initialPlayerName?: string;
   /** Skip the screen and start with the initial choices — for headless screenshots and sims. */
   autostart?: boolean;
 }
@@ -70,6 +96,10 @@ const CONTROLS: readonly [string, string][] = [
   ["tilt", "steer (touch devices)"],
 ];
 
+function cleanName(raw: string): string {
+  return raw.replace(/\s+/g, " ").trim().slice(0, NAME_MAX) || "You";
+}
+
 export function showStartScreen(options: StartScreenOptions): Promise<StartChoice> {
   if (options.autostart) {
     return Promise.resolve({
@@ -78,6 +108,8 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
       transmission: options.initialTransmission ?? "automatic",
       season: options.initialSeason ?? "summer",
       dayMode: options.initialDayMode ?? "day",
+      playerName: cleanName(options.initialPlayerName ?? ""),
+      playerColor: PLAYER_COLOR,
     });
   }
   const touch = isTouchDevice();
@@ -279,26 +311,68 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
     const seasonBlock = choiceBlock("SEASON", SEASONS, season, SEASON_DESCRIPTIONS, (v) => (season = v));
     const dayBlock = choiceBlock("TIME OF DAY", DAY_MODES, dayMode, DAY_DESCRIPTIONS, (v) => (dayMode = v));
 
+    // --- third step: name and jersey colour ---------------------------------
+    const storedName = options.initialPlayerName ?? readStored(STORAGE_NAME) ?? "";
+    const storedColor = Number(readStored(STORAGE_COLOR));
+    const startIndex = Math.max(0, RIDER_COLORS.findIndex((c) => c.color === storedColor));
+    const nameBlock = el("div", "display:flex;flex-direction:column;gap:10px;align-items:center");
+    nameBlock.appendChild(el("div", `font:600 13px/1 ${MONO};letter-spacing:0.2em;opacity:0.75`, "YOUR NAME"));
+    const nameInput = el(
+      "input",
+      [
+        `font:600 20px/1 ${MONO}`, "width:min(300px,80vw)", "padding:10px 14px", "text-align:center", "letter-spacing:0.1em",
+        "background:rgba(255,255,255,0.08)", "color:#fff", "border:2px solid rgba(255,255,255,0.35)", "border-radius:6px", "outline:none",
+      ].join(";"),
+    );
+    nameInput.type = "text";
+    nameInput.maxLength = NAME_MAX;
+    nameInput.placeholder = "You";
+    nameInput.autocomplete = "off";
+    nameInput.spellcheck = false;
+    nameInput.value = cleanName(storedName) === "You" && !storedName.trim() ? "" : cleanName(storedName);
+    nameInput.addEventListener("focus", () => (nameInput.style.borderColor = "#ff9f1c"));
+    nameInput.addEventListener("blur", () => (nameInput.style.borderColor = "rgba(255,255,255,0.35)"));
+    nameBlock.appendChild(nameInput);
+    const pickerBlock = el("div", "display:flex;flex-direction:column;gap:10px;align-items:center");
+    pickerBlock.appendChild(el("div", `font:600 13px/1 ${MONO};letter-spacing:0.2em;opacity:0.75`, "YOUR COLOUR"));
+    const picker = createRiderPicker(startIndex, () => {});
+    pickerBlock.appendChild(picker.element);
+    // Start fetching the model now, so it is usually here by the time the player reaches this step.
+    picker.prepare();
+
     // --- go --------------------------------------------------------------
-    let step: 1 | 2 = 1;
+    let step: 1 | 2 | 3 = 1;
     const start = button("Continue", true);
     const back = button("Back", false);
     back.style.display = "none";
     const hint = el("div", `font:400 12px/1 ${MONO};opacity:0.5;letter-spacing:0.15em`, "or press ENTER");
     const stepOne: HTMLElement[] = touch ? [qualityBlock, courseBlock, controls] : [qualityBlock, ...(SHOW_TRANSMISSION_PICKER ? [transmissionBlock] : []), courseBlock, controls];
     const stepTwo: HTMLElement[] = [seasonBlock, dayBlock];
+    const stepThree: HTMLElement[] = [nameBlock, pickerBlock];
     // Clearing `display` would drop the flex layout each block was built with, so remember it.
-    const shownAs = new Map<HTMLElement, string>([...stepOne, ...stepTwo].map((item) => [item, item.style.display]));
-    const showStep = (next: 1 | 2): void => {
+    const shownAs = new Map<HTMLElement, string>([...stepOne, ...stepTwo, ...stepThree].map((item) => [item, item.style.display]));
+    const showStep = (next: 1 | 2 | 3): void => {
       step = next;
       for (const item of stepOne) item.style.display = next === 1 ? shownAs.get(item) ?? "" : "none";
       for (const item of stepTwo) item.style.display = next === 2 ? shownAs.get(item) ?? "" : "none";
-      start.textContent = next === 1 ? "Continue" : "Start race";
-      back.style.display = next === 2 ? "" : "none";
+      for (const item of stepThree) item.style.display = next === 3 ? shownAs.get(item) ?? "" : "none";
+      start.textContent = next === 3 ? "Start race" : "Continue";
+      back.style.display = next === 1 ? "none" : "";
+      if (next === 3) {
+        picker.show();
+        nameInput.focus();
+      } else {
+        picker.hide();
+      }
     };
 
     const finish = (): void => {
       window.removeEventListener("keydown", onKey);
+      const playerName = cleanName(nameInput.value);
+      const playerColor = RIDER_COLORS[picker.index].color;
+      writeStored(STORAGE_NAME, nameInput.value.trim());
+      writeStored(STORAGE_COLOR, String(playerColor));
+      picker.dispose();
       root.remove();
       // Fired from this same click/Enter gesture — the only chance iOS gives
       // a page to ask for the tilt-steering permission without a dialog
@@ -306,22 +380,28 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
       // `requestTiltPermissionFromGesture` for why a second, silent request
       // later still works after this one succeeds.
       void requestTiltPermissionFromGesture();
-      resolve({ quality, track: select.value || null, transmission, season, dayMode });
+      resolve({ quality, track: select.value || null, transmission, season, dayMode, playerName, playerColor });
     };
     const advance = (): void => {
       if (step === 1) showStep(2);
+      else if (step === 2) showStep(3);
       else finish();
     };
     const onKey = (event: KeyboardEvent): void => {
       if (event.code === "Enter" || event.code === "NumpadEnter") advance();
+      // Arrow keys step through the colours, unless the cursor is in the name box.
+      else if (step === 3 && event.target !== nameInput) {
+        if (event.code === "ArrowLeft") picker.move(-1);
+        else if (event.code === "ArrowRight") picker.move(1);
+      }
     };
     start.addEventListener("click", advance);
-    back.addEventListener("click", () => showStep(1));
+    back.addEventListener("click", () => showStep(step === 3 ? 2 : 1));
     window.addEventListener("keydown", onKey);
 
     title.style.marginTop = "auto";
     hint.style.marginBottom = "auto";
-    root.append(title, subtitle, ...stepOne, ...stepTwo, start, back, hint);
+    root.append(title, subtitle, ...stepOne, ...stepTwo, ...stepThree, start, back, hint);
     showStep(1);
     document.body.appendChild(root);
     start.focus();

@@ -443,6 +443,8 @@ let template: RiderCharacterTemplate | null = null;
 export function setRiderCharacter(scene: THREE.Object3D | null): void {
   template = scene ? new RiderCharacterTemplate(scene) : null;
 }
+  // The start screen registers the model for its preview; the game registers the same one again.
+  if (scene && template?.scene === scene) return;
 
 export function createRiderCharacter(color: number, trouserColor?: number): RiderCharacter | null {
   if (!template) return null;

@@ -13,6 +13,24 @@
 /** The player's bike colour, kept here so every rider's colour lives in one place. */
 export const PLAYER_COLOR = 0x2266dd;
 
+/**
+ * The six jersey colours: the player's blue plus the five bots' own. The player picks one on the
+ * start screen; a bot whose colour was taken swaps to blue (see `botColorFor`), so no two riders match.
+ */
+export const RIDER_COLORS: readonly { name: string; color: number }[] = [
+  { name: "Blue", color: PLAYER_COLOR },
+  { name: "Red", color: 0xd0342f },
+  { name: "Orange", color: 0xe08a1e },
+  { name: "Purple", color: 0x9b4fd0 },
+  { name: "Green", color: 0x2f9b6a },
+  { name: "Yellow", color: 0xcfc63a },
+];
+
+/** A bot's colour once the player has chosen theirs: its own, or blue when the player took it. */
+export function botColorFor(own: number, playerColor: number): number {
+  return own === playerColor ? PLAYER_COLOR : own;
+}
+
 export interface RiderPersonality {
   name: string;
   /** Bike colour, so riders are tellable apart at a glance. */

@@ -445,6 +445,19 @@ function buildHelmet(m: RiderMaterials): THREE.Mesh {
 
 /** Just what a ragdoll bone's visual needs to know about its body. */
 export interface RagdollPartSpec {
+/** A standing, helmeted skinned rider in `color`, for the start screen's preview; null without `rider.glb`. */
+export function createDisplayRider(color: number): RiderCharacter | null {
+  const figure = createRiderCharacter(color);
+  if (!figure) return null;
+  const mount = new THREE.Group();
+  mount.scale.setScalar(1 / figure.localUnit);
+  figure.head.add(mount);
+  const helmet = buildFullFaceHelmet(createMaterials(color));
+  helmet.position.set(0, 0.1, 0.01);
+  mount.add(helmet);
+  return figure;
+}
+
   name: string;
   halfHeight: number;
   radius: number;

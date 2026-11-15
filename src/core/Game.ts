@@ -42,7 +42,7 @@ import {
 import {
   AUTOPILOT_PERSONALITY,
   OPPONENT_PERSONALITIES,
-  PLAYER_COLOR,
+  botColorFor,
 } from "../ai/RiderPersonality";
 import { showFatalError } from "./ErrorOverlay";
 import { Telemetry } from "./Telemetry";
@@ -208,6 +208,9 @@ export class Game {
 
   private constructor(
     setup: ReturnType<typeof createSceneSetup>,
+  /** From the start screen: the name shown on the position board and end screen, and the jersey colour. */
+  private readonly playerName: string;
+  private readonly playerColor: number;
     physics: PhysicsWorld,
     assets: LoadedAssets,
     choice: StartChoice,
@@ -216,6 +219,8 @@ export class Game {
     this.scene = setup.scene;
     this.camera = setup.camera;
     this.renderer = setup.renderer;
+    this.playerName = choice.playerName;
+    this.playerColor = choice.playerColor;
     this.sunLight = setup.sunLight;
     this.skyDome = setup.skyDome;
     this.physics = physics;
@@ -482,8 +487,9 @@ export class Game {
 
       const isPlayer = slot === PLAYER_GRID_SLOT;
       const personality = isPlayer ? null : OPPONENT_PERSONALITIES[personalityIndex++];
-      const color = personality?.color ?? PLAYER_COLOR;
-      const name = personality?.name ?? "You";
+      const playerColor = this.playerColor;
+      const color = personality ? botColorFor(personality.color, playerColor) : playerColor;
+      const name = personality?.name ?? this.playerName;
 
       const bike = new Bike(
         this.physics,

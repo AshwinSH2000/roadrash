@@ -185,6 +185,34 @@ async function loadFirst(
  * alternative — a failed asset taking down the whole race — would make trying
  * out a candidate model far more expensive than looking at it is worth.
  */
+type LoadResult = Awaited<ReturnType<typeof loadFirst>>;
+let riderLoad: Promise<LoadResult> | null = null;
+let riderFraction = 0;
+const riderListeners = new Set<(fraction: number) => void>();
+
+/**
+ * Starts (or joins) the download of the rider model, so the start screen can show riders in their
+ * colours while the player is still choosing. `loadAssets` reuses the same download, so the model is
+ * fetched and parsed once. Never rejects: a missing or broken model resolves with `null`.
+ */
+export async function preloadRider(onProgress?: (fraction: number) => void): Promise<LoadedAsset | null> {
+  if (onProgress) {
+    riderListeners.add(onProgress);
+    onProgress(riderFraction);
+  }
+  riderLoad ??= loadFirst(createLoaders(), ASSET_PATHS.rider, (loaded, total) => {
+    riderFraction = total > 0 ? Math.min(0.99, loaded / total) : 0;
+    riderListeners.forEach((listener) => listener(riderFraction));
+  }).then((result) => {
+    riderFraction = 1;
+    riderListeners.forEach((listener) => listener(1));
+    return result;
+  });
+  const result = await riderLoad;
+  if (onProgress) riderListeners.delete(onProgress);
+  return result.asset;
+}
+
 export async function loadAssets(onProgress?: (fraction: number) => void): Promise<LoadedAssets> {
   const loaders = createLoaders();
   const keys = Object.keys(ASSET_PATHS) as AssetKey[];
@@ -199,10 +227,13 @@ export async function loadAssets(onProgress?: (fraction: number) => void): Promi
 
   const results = await Promise.all(
     keys.map(async (key) => {
-      const result = await loadFirst(loaders, ASSET_PATHS[key], (loaded, total) => {
-        fractions.set(key, total > 0 ? Math.min(0.99, loaded / total) : 0);
-        report();
-      });
+      // The rider model may already be on its way (or here) from the start screen.
+      const result = await (key === "rider" && riderLoad
+        ? riderLoad
+        : loadFirst(loaders, ASSET_PATHS[key], (loaded, total) => {
+            fractions.set(key, total > 0 ? Math.min(0.99, loaded / total) : 0);
+            report();
+          }));
       fractions.set(key, 1);
       report();
       return { key, ...result };

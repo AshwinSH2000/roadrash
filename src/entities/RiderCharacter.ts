@@ -508,9 +508,9 @@ export class RiderCharacter {
       jacket: make(new THREE.Color(color).multiplyScalar(0.8).getHex(), 0.7),
       trim: make(new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.78).getHex(), 0.5),
       trousers: make(trouserColor, 0.85),
-      gloves: make(0x15161a, 0.6),
-      boots: make(0x15161a, 0.55),
-      soles: make(new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.78).getHex(), 0.6),
+      gloves: make(0xdfe2e7, 0.6),
+      boots: make(new THREE.Color(color).multiplyScalar(0.07).getHex(), 0.55),
+      soles: make(new THREE.Color(color).multiplyScalar(0.07).getHex(), 0.6),
     };
     scene.traverse((o) => {
       const mesh = o as THREE.SkinnedMesh;
@@ -907,9 +907,10 @@ function DEFAULT_POSE(): RiderPose {
   for (const side of [0, 1] as const) {
     const sign = side === 0 ? 1 : -1;
     pose.arms[side].root.set(sign * 0.19, 1.43, 0);
-    pose.arms[side].mid.set(sign * 0.2, 1.17, 0.02);
-    pose.arms[side].tip.set(sign * 0.2, 0.93, 0.03);
-    pose.arms[side].forward.set(0, -1, 0);
+    // Hands a little out and forward, so they hang in front of the jacket, not inside it.
+    pose.arms[side].mid.set(sign * 0.27, 1.18, 0.03);
+    pose.arms[side].tip.set(sign * 0.31, 0.97, 0.15);
+    pose.arms[side].forward.copy(pose.arms[side].tip).sub(pose.arms[side].mid).normalize();
     pose.legs[side].root.set(sign * 0.08, 0.944, 0.03);
     pose.legs[side].mid.set(sign * 0.09, 0.52, 0.04);
     pose.legs[side].tip.set(sign * 0.09, 0.1, 0.03);

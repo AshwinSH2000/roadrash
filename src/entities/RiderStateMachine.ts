@@ -159,6 +159,11 @@ export class RiderStateMachine {
     if (this.state === RiderState.RIDING) this.model.setDuck(amount);
   }
 
+  /** The winner's air punch and biceps flex on the bike; see `RiderModel.setCelebration`. */
+  setCelebration(seconds: number | null): void {
+    if (this.state === RiderState.RIDING) this.model.setCelebration(seconds);
+  }
+
   get current(): RiderState {
     return this.state;
   }

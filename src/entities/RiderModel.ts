@@ -16,6 +16,8 @@ import { createLimbPose, createRiderCharacter, type RiderCharacter, type RiderPo
 
 /** Where the hips sit in the bike's frame, in metres. See the CB750 fit notes in Bike. */
 export const HIP = new THREE.Vector3(0, -0.1, -0.4);
+/** How long the winner's celebration lasts, seconds: see `RiderModel.setCelebration`. */
+export const CELEBRATION_SECONDS = 2.4;
 const LEAN_DEGREES = 35;
 const STAND_LEAN_DEGREES = 50;
 /** Ducking: chest nearly flat on the tank, hips dropped to match. */
@@ -443,8 +445,6 @@ function buildHelmet(m: RiderMaterials): THREE.Mesh {
   return shell;
 }
 
-/** Just what a ragdoll bone's visual needs to know about its body. */
-export interface RagdollPartSpec {
 /** A standing, helmeted skinned rider in `color`, for the start screen's preview; null without `rider.glb`. */
 export function createDisplayRider(color: number): RiderCharacter | null {
   const figure = createRiderCharacter(color);
@@ -458,6 +458,8 @@ export function createDisplayRider(color: number): RiderCharacter | null {
   return figure;
 }
 
+/** Just what a ragdoll bone's visual needs to know about its body. */
+export interface RagdollPartSpec {
   name: string;
   halfHeight: number;
   radius: number;
@@ -596,6 +598,8 @@ export class RiderModel {
   private readonly grips = [GRIP.clone(), GRIP.clone().setX(-GRIP.x)];
   private readonly pegs = [PEG.clone(), PEG.clone().setX(-PEG.x)];
 
+  /** Seconds into the victory celebration, or -1 when not celebrating; see `setCelebration`. */
+  private celebration = -1;
   private attackKind: StrikeKind | null = null;
   /** -1 or +1: which x side (rider's left = +1) the thrown limb is on. */
   private attackSign = 0;
@@ -652,6 +656,7 @@ export class RiderModel {
     arms: [createLimbPose(), createLimbPose()],
     legs: [createLimbPose(), createLimbPose()],
     curl: [0.35, 0.35],
+    roll: [0, 0],
   };
   private lastTwist = 0;
   /**
@@ -745,6 +750,50 @@ export class RiderModel {
     }
     character.pose(p);
     if (this.eyeAnchor) this.eyeAnchor.userData.yaw = p.headYaw;
+  }
+
+  /**
+   * The winner's celebration, `seconds` in (null ends it): the left hand lets go of the bar, goes up and
+   * punches the air three times (palm turned to face forward, as a fist is thrown), then comes back to the
+   * bar. The right hand stays on the bar. See `CELEBRATION_SECONDS` for the length.
+   */
+  setCelebration(seconds: number | null): void {
+    const next = seconds === null ? -1 : Math.min(seconds, CELEBRATION_SECONDS);
+    if (Math.abs(next - this.celebration) < 1e-4) return;
+    this.celebration = next;
+    this.update();
+  }
+
+  /**
+   * Where the celebrating (left) hand goes at the current time and which way its elbow points (bike frame),
+   * and returns how far the wrist is turned about the forearm, radians.
+   */
+  private celebrationHand(out: THREE.Vector3, pole: THREE.Vector3, grip: THREE.Vector3): number {
+    const t = this.celebration;
+    const sh = this.shoulder;
+    const guard = this.a.set(sh.x + 0.16, sh.y + 0.33, sh.z + 0.1);
+    const high = this.b.set(sh.x + 0.08, sh.y + 0.52, sh.z + 0.05);
+    const poleUp = this.scratch.set(1, 0.1, -0.4);
+    // Phase boundaries, seconds: rise, three air punches, back to the bar.
+    const RISE = 0.5;
+    const PUNCH_END = RISE + 3 * 0.45;
+    const END = PUNCH_END + 0.5;
+    if (t < RISE) {
+      const k = smooth(seg(t, 0, RISE));
+      out.lerpVectors(grip, guard, k);
+      pole.lerp(poleUp, k);
+      return Math.PI * k;
+    }
+    if (t < PUNCH_END) {
+      const pump = 0.5 - 0.5 * Math.cos(((t - RISE) / 0.45) * 2 * Math.PI);
+      out.lerpVectors(guard, high, pump);
+      pole.copy(poleUp);
+      return Math.PI;
+    }
+    const k = smooth(seg(t, PUNCH_END, END));
+    out.lerpVectors(guard, grip, k);
+    pole.copy(poleUp).lerp(this.c.set(1, -0.5, -0.2), k);
+    return Math.PI * (1 - k);
   }
 
   /** Ducks the rider down flat over the tank; 0 sits up normally, 1 is fully tucked. */
@@ -983,7 +1032,9 @@ export class RiderModel {
   private update(): void {
     this.computePosture();
 
-    const lean = THREE.MathUtils.degToRad(lerp(lerp(LEAN_DEGREES, STAND_LEAN_DEGREES, this.stand), DUCK_LEAN_DEGREES, this.duck));
+    let lean = THREE.MathUtils.degToRad(lerp(lerp(LEAN_DEGREES, STAND_LEAN_DEGREES, this.stand), DUCK_LEAN_DEGREES, this.duck));
+    // Celebrating: sit up and throw the chest out.
+    if (this.celebration >= 0) lean = lerp(lean, THREE.MathUtils.degToRad(14), 0.8 * smooth(clamp01(this.celebration / 0.4)));
     // Standing on the pegs lifts and shifts the hips; sway shifts them sideways.
     this.hipCentre.copy(HIP).add(this.scratch.set(this.sway * 0.06, STAND_RISE * this.stand - DUCK_DROP * this.duck, -STAND_BACK * this.stand));
     this.placeBody(lean, this.twist, this.sway);
@@ -1002,6 +1053,8 @@ export class RiderModel {
         this.target.lerp(this.a.copy(this.shoulder).add(this.scratch.set(sign * REVERSE_HANG_OUT, -REVERSE_HANG_DROP, 0)), smooth(clamp01(this.reverseAmount)));
       }
       this.pole.set(sign, -0.5, -0.2);
+      const celebrating = sign > 0 && this.celebration >= 0;
+      this.pose.roll[index] = celebrating ? this.celebrationHand(this.target, this.pole, this.grips[index]) : 0;
       this.arms[index].solve(this.shoulder, this.target, this.pole, this.tip);
       if (striking && this.attackKind === "punch") {
         // The baton continues the forearm from inside the fist.
@@ -1025,7 +1078,7 @@ export class RiderModel {
 
       // A hand on the bar is closed round it; one hanging free (reversing) or throwing a punch is not.
       const hanging = sign > 0 && this.reverseAmount > 0.5;
-      this.curl[index] = hanging ? 0.2 : striking && this.attackKind === "punch" ? 1 : 0.85;
+      this.curl[index] = celebrating ? 1 : hanging ? 0.2 : striking && this.attackKind === "punch" ? 1 : 0.85;
     }
     this.baton.mesh.visible = this.batonShown;
     this.figureLift = 0;

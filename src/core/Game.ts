@@ -10,6 +10,7 @@ import { MobileInputManager } from "./MobileInputManager";
 import { Bike } from "../entities/Bike";
 import { PlayerController } from "../entities/PlayerController";
 import { BrakeToStopDriver, Racer } from "../entities/Racer";
+import { CELEBRATION_SECONDS } from "../entities/RiderModel";
 import { RiderStateMachine } from "../entities/RiderStateMachine";
 import { setRiderCharacter } from "../entities/RiderCharacter";
 import { AttackPhase, CombatSystem, type HitEvent } from "../combat/CombatSystem";
@@ -159,6 +160,8 @@ export class Game {
   private readonly endScreen: EndScreen;
   /** Counts down from `END_SCREEN_DELAY` once the race ends; the screen shows at zero. */
   private endScreenTimer = -1;
+  /** Seconds into the winner's celebration, or -1; the end screen waits for it to finish. */
+  private celebrationTime = -1;
   private readonly pauseOverlay: HTMLDivElement;
 
   private paused = false;
@@ -205,22 +208,22 @@ export class Game {
   private night: NightLighting | null = null;
   private readonly bikeFitting: BikeFitting = { ...DEFAULT_BIKE_FITTING };
   private bikeVisuals: BikeVisualsFactory = createPlaceholderBikeVisuals;
-
-  private constructor(
-    setup: ReturnType<typeof createSceneSetup>,
   /** From the start screen: the name shown on the position board and end screen, and the jersey colour. */
   private readonly playerName: string;
   private readonly playerColor: number;
+
+  private constructor(
+    setup: ReturnType<typeof createSceneSetup>,
     physics: PhysicsWorld,
     assets: LoadedAssets,
     choice: StartChoice,
     pre: PrebuiltWorld,
   ) {
+    this.playerName = choice.playerName;
+    this.playerColor = choice.playerColor;
     this.scene = setup.scene;
     this.camera = setup.camera;
     this.renderer = setup.renderer;
-    this.playerName = choice.playerName;
-    this.playerColor = choice.playerColor;
     this.sunLight = setup.sunLight;
     this.skyDome = setup.skyDome;
     this.physics = physics;
@@ -1084,6 +1087,8 @@ export class Game {
     this.finishedCount = 0;
     this.raceClock = 0;
     this.endScreenTimer = -1;
+    this.celebrationTime = -1;
+    this.player.rider.setCelebration(null);
     this.endScreen.hide();
     this.flow.restart();
     this.setPaused(false);
@@ -1097,7 +1102,12 @@ export class Game {
     // same way the finish line does, so the world winds down behind the
     // screen instead of carrying on with a ghost at the controls.
     if (result === RaceResult.DNF) this.player.driver = new BrakeToStopDriver(this.player.bike);
-    this.endScreenTimer = END_SCREEN_DELAY;
+    if (result === RaceResult.WIN && this.player.rider.isRiding) {
+      // The winner celebrates first; the dim overlay and the standings come once it is done.
+      this.celebrationTime = 0;
+    } else {
+      this.endScreenTimer = END_SCREEN_DELAY;
+    }
     if (result === RaceResult.WIN) this.engineAudio.playVictory();
     console.log(
       `[Phase 8] race over: ${result} — P${this.flow.position} of ${this.racers.length} ` +
@@ -1287,6 +1297,14 @@ export class Game {
       if (this.endScreenTimer > 0) {
         this.endScreenTimer -= FIXED_DT;
         if (this.endScreenTimer <= 0) this.showEndScreen();
+      }
+      if (this.celebrationTime >= 0) {
+        this.celebrationTime += FIXED_DT;
+        this.player.rider.setCelebration(this.celebrationTime);
+        if (this.celebrationTime >= CELEBRATION_SECONDS + 0.2) {
+          this.celebrationTime = -1;
+          this.showEndScreen();
+        }
       }
     }
 

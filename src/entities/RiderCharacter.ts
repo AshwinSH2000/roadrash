@@ -40,6 +40,8 @@ export interface RiderPose {
   legs: [LimbPose, LimbPose];
   /** 0 = open hand, 1 = fist, per arm. */
   curl: [number, number];
+  /** Turn of each wrist about its forearm, radians : the palm-down grip on a bar is 0. */
+  roll: [number, number];
 }
 
 export function createLimbPose(): LimbPose {
@@ -441,10 +443,10 @@ let template: RiderCharacterTemplate | null = null;
 
 /** Registers the loaded model for every rider made from here on. Pass null to go back to the procedural rider. */
 export function setRiderCharacter(scene: THREE.Object3D | null): void {
-  template = scene ? new RiderCharacterTemplate(scene) : null;
-}
   // The start screen registers the model for its preview; the game registers the same one again.
   if (scene && template?.scene === scene) return;
+  template = scene ? new RiderCharacterTemplate(scene) : null;
+}
 
 export function createRiderCharacter(color: number, trouserColor?: number): RiderCharacter | null {
   if (!template) return null;
@@ -770,6 +772,11 @@ export class RiderCharacter {
     this.place(hand);
     // The hand carries on from the forearm.
     this.unaimed(hand, hand.worldQuat);
+    const roll = p.roll[side];
+    if (roll !== 0) {
+      this.axis.copy(this.tip).sub(fore.worldPos).normalize();
+      hand.worldQuat.premultiply(this.q.setFromAxisAngle(this.axis, roll));
+    }
     this.curlFingers(prefix, side, p.curl[side]);
   }
 
@@ -902,6 +909,7 @@ function DEFAULT_POSE(): RiderPose {
     arms: [createLimbPose(), createLimbPose()],
     legs: [createLimbPose(), createLimbPose()],
     curl: [0.2, 0.2],
+    roll: [0, 0],
   };
   // Hang the arms and legs straight down.
   for (const side of [0, 1] as const) {

@@ -416,6 +416,26 @@ export function buildSpectators(track: TrackDefinition, disposers: Array<() => v
     capsuleMaterials.forEach((m) => m.dispose());
   });
 
+  // The skinned model has no usable head of its own, so each fan gets a skin-tone head and a cap of hair on the head bone.
+  const headGeometry = new THREE.SphereGeometry(0.095, 12, 10);
+  const hairGeometry = new THREE.SphereGeometry(0.1, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+  const headMaterials = new Map<number, THREE.MeshStandardMaterial>();
+  const headMaterial = (colour: number): THREE.MeshStandardMaterial => {
+    let material = headMaterials.get(colour);
+    if (!material) {
+      material = new THREE.MeshStandardMaterial({ color: colour, roughness: 0.75 });
+      headMaterials.set(colour, material);
+    }
+    return material;
+  };
+  disposers.push(() => {
+    headGeometry.dispose();
+    hairGeometry.dispose();
+    headMaterials.forEach((m) => m.dispose());
+  });
+  const SKIN = [0xf1c8a5, 0xe0ac82, 0xc68a60, 0x9b6540, 0x6f4a2f, 0x4a3022];
+  const HAIR = [0x1a1410, 0x3a2a1c, 0x6b4a2a, 0xb08a4a, 0x8a8a8a, 0x2a2a2a];
+
   // Deterministic scatter, so a reload shows the same crowd.
   let seed = 7;
   const random = (): number => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
@@ -439,8 +459,20 @@ export function buildSpectators(track: TrackDefinition, disposers: Array<() => v
         if (figure) {
           figure.holder.position.copy(position);
           figure.holder.rotation.y = yaw;
-          const scale = 0.94 + random() * 0.12;
+          // About a quarter are children.
+          const scale = random() < 0.25 ? 0.6 + random() * 0.15 : 0.92 + random() * 0.16;
           figure.holder.scale.setScalar(scale);
+          const mount = new THREE.Group();
+          mount.scale.setScalar(1 / figure.localUnit);
+          const head = new THREE.Mesh(headGeometry, headMaterial(pick(SKIN)));
+          head.scale.y = 1.15;
+          head.position.set(0, 0.105, 0.01);
+          const hair = new THREE.Mesh(hairGeometry, headMaterial(pick(HAIR)));
+          hair.scale.y = 1.15;
+          hair.position.set(0, 0.11, -0.005);
+          hair.rotation.x = -0.25;
+          mount.add(head, hair);
+          figure.head.add(mount);
           group.add(figure.holder);
           disposers.push(() => figure.dispose());
         } else {

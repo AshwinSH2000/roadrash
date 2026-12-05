@@ -15,7 +15,7 @@ const KICK_KEY = "KeyK";
 const BLOCK_KEY = "KeyL";
 const NITRO_KEY = "KeyN";
 const HYPER_KEY = "KeyV";
-/** Test feature: hold with a direction to drift. Deliberately not shown anywhere on screen. */
+/** Hold with a direction to drift. Listed on the pause screen's controls list. */
 const DRIFT_KEYS = ["ShiftLeft", "ShiftRight"];
 /** Manual transmission only — a no-op in automatic (see Transmission.shiftUp/shiftDown). */
 const SHIFT_DOWN_KEY = "KeyQ";

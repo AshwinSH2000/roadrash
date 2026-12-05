@@ -168,6 +168,8 @@ export class Game {
   private readonly pauseOverlay: HTMLDivElement;
 
   private paused = false;
+  /** Hides the pause screen's controls list again, so it opens closed each pause. */
+  private hideControlsList: () => void = () => {};
   /** Previous frame's spacebar state, for edge detection — see `step`. */
   private pauseKeyWasDown = false;
 
@@ -515,6 +517,34 @@ export class Game {
     return player;
   }
 
+  /** Sets a pause-screen button's content to a small line icon followed by its label. */
+  private setIconLabel(button: HTMLButtonElement, icon: "gear" | "restart" | "quit", label: string): void {
+    const paths: Record<typeof icon, string> = {
+      gear:
+        '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+      restart: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+      quit: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+    };
+    button.style.display = "inline-flex";
+    button.style.alignItems = "center";
+    button.style.justifyContent = "center";
+    button.style.gap = "8px";
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.innerHTML = paths[icon];
+    const text = document.createElement("span");
+    text.textContent = label;
+    button.replaceChildren(svg, text);
+  }
+
   /**
    * Full-screen dim with a message, shown while paused. Sits above the HUD
    * but below lil-gui's own layer, so the tuning panel stays usable while the
@@ -559,10 +589,10 @@ export class Game {
     ].join(";");
 
     const quit = document.createElement("button");
-    quit.textContent = "Quit Race";
     // A little extra separation above it, as the one destructive, "are you
     // sure" action at the bottom of the stack.
     quit.style.cssText = `${secondaryButtonStyle};margin-top:16px`;
+    this.setIconLabel(quit, "quit", "Quit Race");
     quit.addEventListener("click", () => window.location.reload());
 
     // Mobile: a big, unambiguous "resume" button is the primary action —
@@ -593,18 +623,20 @@ export class Game {
     const recenter = this.mobileInput.getCalibrateButton();
 
     const restart = document.createElement("button");
-    restart.textContent = "Restart";
     restart.style.cssText = secondaryButtonStyle;
+    this.setIconLabel(restart, "restart", "Restart");
     restart.addEventListener("click", () => this.restartRace());
 
     overlay.append(title, resume);
     if (!mobile) {
+
       // Desktop also has a keyboard shortcut — keep the hint under the button.
       const hint = document.createElement("div");
       hint.textContent = "or press spacebar";
       hint.style.cssText =
         "font:400 15px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.08em;opacity:0.85";
       overlay.append(hint);
+      overlay.append(...this.createControlsList(secondaryButtonStyle));
     }
     if (recenter) overlay.append(recenter);
     overlay.append(restart, quit);
@@ -612,9 +644,61 @@ export class Game {
     return overlay;
   }
 
+  /** A "Controls" button and the key list it opens, for the pause screen (desktop only). */
+  private createControlsList(buttonStyle: string): HTMLElement[] {
+    const rows: Array<[string, string]> = [
+      ["W / \u2191", "Throttle"],
+      ["S / \u2193", "Brake / reverse"],
+      ["A / \u2190", "Steer left"],
+      ["D / \u2192", "Steer right"],
+      ["P", "Punch"],
+      ["K", "Kick"],
+      ["L", "Block / duck"],
+      ["N", "Nitro"],
+      ["Shift + A / D", "Drift"],
+      ["T", "Switch automatic / manual gearbox"],
+      ["Q / E", "Shift down / up (manual gearbox)"],
+      ["C", "Change camera"],
+      ["O", "Autopilot on / off"],
+      ["Space", "Pause / resume"],
+    ];
+    const list = document.createElement("div");
+    list.style.cssText = [
+      "display:none",
+      "grid-template-columns:max-content 1fr",
+      "gap:6px 22px",
+      "padding:14px 22px",
+      "background:rgba(255,255,255,0.08)",
+      "border:1px solid rgba(255,255,255,0.25)",
+      "border-radius:8px",
+      "font:400 15px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace",
+      "letter-spacing:0.04em",
+      "text-shadow:none",
+    ].join(";");
+    for (const [keys, action] of rows) {
+      const key = document.createElement("span");
+      key.textContent = keys;
+      key.style.cssText = "font-weight:700;color:#ff9f1c;text-align:right";
+      const text = document.createElement("span");
+      text.textContent = action;
+      list.append(key, text);
+    }
+    const toggle = document.createElement("button");
+    toggle.style.cssText = buttonStyle;
+    const setOpen = (open: boolean): void => {
+      list.style.display = open ? "grid" : "none";
+      this.setIconLabel(toggle, "gear", open ? "Hide controls" : "Controls");
+    };
+    setOpen(false);
+    toggle.addEventListener("click", () => setOpen(list.style.display === "none"));
+    this.hideControlsList = () => setOpen(false);
+    return [toggle, list];
+  }
+
   private setPaused(paused: boolean): void {
     if (this.paused === paused) return;
     this.paused = paused;
+    if (paused) this.hideControlsList();
     this.pauseOverlay.style.display = paused ? "flex" : "none";
     this.engineAudio.setPaused(paused);
     this.mobileInput.setPaused(paused);

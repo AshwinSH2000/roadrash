@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { TrackDefinition } from "./TrackDefinition";
 import { CITY_HALF_WIDTH, OFFROAD_HALF_WIDTH } from "./TrackDefinition";
 import type { GraphicsSettings } from "../settings/GraphicsSettings";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { buildCity } from "./City";
 import type { LampRegistry } from "./LampRegistry";
 
@@ -50,6 +51,36 @@ export interface Scenery {
 /** Candidate-slot upper bound for a scatter pass: both sides, at a given sample stride. */
 function slotCount(track: TrackDefinition, stride: number): number {
   return Math.ceil(track.samplePoints.length / stride) * 2;
+}
+
+const FAN_SHIRTS = [0xd8452c, 0x2c6fd8, 0xe8c21c, 0x2fa05c, 0xf4f2e8, 0x8a3fb0, 0x1c1c1c, 0xe86fa0, 0x19b5b5, 0xf08a24, 0x7a1f2b, 0x3a3f9e];
+const FAN_SKIN = [0xf1c8a5, 0xe0ac82, 0xc68a60, 0x9b6540, 0x6f4a2f, 0x4a3022];
+const FAN_HEAD_Y = 1.48;
+const FAN_SHOULDER_Y = 1.15;
+
+/** Torso and legs as one capsule, plus two arms hanging at the sides; base at y=0. */
+function buildFanBody(): THREE.BufferGeometry {
+  const torso = new THREE.CapsuleGeometry(0.2, 0.9, 3, 8);
+  torso.translate(0, 0.2 + 0.45, 0);
+  const parts: THREE.BufferGeometry[] = [torso];
+  const armLength = 0.55;
+  for (const side of [-1, 1]) {
+    const arm = new THREE.CylinderGeometry(0.055, 0.05, armLength, 5);
+    arm.translate(0, -armLength / 2, 0); // hangs from the shoulder
+    arm.translate(side * 0.24, FAN_SHOULDER_Y, 0);
+    parts.push(arm);
+  }
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((g) => g.dispose());
+  return merged ?? torso;
+}
+
+/** A head, placed above the body's origin so it shares the body's instance matrix. */
+function buildFanHead(): THREE.BufferGeometry {
+  const head = new THREE.SphereGeometry(0.14, 8, 6);
+  head.scale(1, 1.1, 1);
+  head.translate(0, FAN_HEAD_Y, 0);
+  return head;
 }
 
 /** Builds the scattered scenery for one track, at a density set by the quality preset. */
@@ -187,15 +218,13 @@ function buildForestFarmMountainAndCity(
     disposers,
   );
 
-  const crowdGeometry = new THREE.CapsuleGeometry(0.22, 0.9, 4, 6);
-  crowdGeometry.translate(0, 0.22 + 0.45, 0); // base at y=0
-  const crowd = makePropSlot(
-    crowdGeometry,
-    new THREE.MeshStandardMaterial({ color: 0x33475b, roughness: 0.9 }),
-    capacity,
-    "scenery-crowd",
-    disposers,
-  );
+  // Crowd: one body mesh (torso, legs and arms) and one head mesh. Same instance matrix
+  // drives body and head, so a fan is two instances. Shirts and skin are per-instance colours.
+  const crowdMaterial = (): THREE.MeshStandardMaterial => new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+  const crowdBodies = makePropSlot(buildFanBody(), crowdMaterial(), capacity, "scenery-crowd", disposers);
+  const crowdHeads = makePropSlot(buildFanHead(), crowdMaterial(), capacity, "scenery-crowd-heads", disposers);
+  const fanColour = new THREE.Color();
+  const pickFrom = <T,>(list: readonly T[]): T => list[Math.floor(Math.random() * list.length)];
 
   const carGeometry = new THREE.BoxGeometry(1, 1, 1);
   carGeometry.translate(0, 0.5, 0);
@@ -325,10 +354,19 @@ function buildForestFarmMountainAndCity(
         case "city": {
           // Crowd: dense, right behind the boundary wall.
           if (Math.random() < quality.sceneryDensity) {
-            place(crowd, CITY_HALF_WIDTH + 0.5 + Math.random() * 1.4, 1.2, 2, () => {
-              const s = 0.85 + Math.random() * 0.3;
+            const body = crowdBodies;
+            const slotIndex = body.count;
+            // Children (about a quarter) are small and stand nearest the wall; adults vary a little in height.
+            const child = Math.random() < 0.25;
+            place(body, CITY_HALF_WIDTH + 0.5 + (child ? 0 : 0.4) + Math.random() * 1.0, 1.2, 2, () => {
+              const s = child ? 0.55 + Math.random() * 0.15 : 0.88 + Math.random() * 0.24;
               scale.set(s, s, s);
             }, false);
+            // The head takes the body's matrix; each gets its own colour.
+            body.mesh.getMatrixAt(slotIndex, matrix);
+            crowdHeads.mesh.setMatrixAt(crowdHeads.count, matrix);
+            body.mesh.setColorAt(slotIndex, fanColour.setHex(pickFrom(FAN_SHIRTS)));
+            crowdHeads.mesh.setColorAt(crowdHeads.count++, fanColour.setHex(pickFrom(FAN_SKIN)));
           }
           // Parked cars: a separate, sparser roll just behind the crowd,
           // aligned along the track rather than randomly spun, so they read
@@ -351,10 +389,13 @@ function buildForestFarmMountainAndCity(
   finishSlot(rocks);
   finishSlot(cows);
   finishSlot(sheep);
-  finishSlot(crowd);
+  finishSlot(crowdBodies);
+  if (crowdBodies.mesh.instanceColor) crowdBodies.mesh.instanceColor.needsUpdate = true;
+  finishSlot(crowdHeads);
+  if (crowdHeads.mesh.instanceColor) crowdHeads.mesh.instanceColor.needsUpdate = true;
   finishSlot(cars);
 
-  group.add(trees.mesh, trunks.mesh, crowns.mesh, rocks.mesh, cows.mesh, sheep.mesh, crowd.mesh, cars.mesh);
+  group.add(trees.mesh, trunks.mesh, crowns.mesh, rocks.mesh, cows.mesh, sheep.mesh, crowdBodies.mesh, crowdHeads.mesh, cars.mesh);
   return group;
 }
 

@@ -117,6 +117,9 @@ interface PrebuiltWorld {
   precipitation: Precipitation | null;
 }
 
+/** Metres from the start line over which the player cannot be attacked. */
+const PLAYER_SAFE_DISTANCE = 200;
+
 export class Game {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
@@ -231,7 +234,8 @@ export class Game {
     // The course from the start screen, or a random one; `?track=Name` on
     // the URL preselects it there.
     const query = new URLSearchParams(window.location.search);
-    this.aiCombatSettings.botsAttackPlayer = query.get("botsAttack") === "1";
+    // Nobody attacks the player for the first stretch after the start line; after it, bots may attack them at any time.
+    this.aiCombatSettings.playerSafeUntil = pre.track.startDistance + PLAYER_SAFE_DISTANCE;
     // `?autopilot=1` starts with the bike driving itself — dev only, for
     // watching a whole race (and its end screen) without a hand on the keys.
     const startOnAutopilot = import.meta.env.DEV && query.get("autopilot") === "1";
@@ -308,7 +312,6 @@ export class Game {
       this.mobileInput.active,
     );
     this.pauseOverlay = this.createPauseOverlay();
-    this.createSettingsPanel();
     // No keyboard on a phone to hit space with — a tap anywhere that isn't
     // one of the touch controls pauses instead. One-directional on purpose:
     // resuming is only ever through the explicit "resume" button, so a
@@ -327,10 +330,6 @@ export class Game {
         `(${this.track.totalLength.toFixed(0)}m spline). Player starts P${PLAYER_GRID_SLOT + 1}. ` +
         `Space = pause, O = autopilot, T = manual/automatic (Q/E to shift in manual)` +
         `${import.meta.env.DEV ? ", H = dev readout" : ""}.`,
-    );
-    console.log(
-      `[Phase 7] bots fight each other; bots attack you: ${this.aiCombatSettings.botsAttackPlayer ? "ON" : "off"} ` +
-        `(switch top-right, or ?botsAttack=1).`,
     );
 
   }
@@ -613,67 +612,6 @@ export class Game {
     return overlay;
   }
 
-  /**
-   * The one player-facing setting so far: whether the bots may come for you.
-   * Off by default — the pack fights among itself and leaves the human alone
-   * until you opt in. A real settings screen is Phase 8; this is a plain
-   * checkbox so it can be flipped mid-race.
-   */
-  private createSettingsPanel(): void {
-    const panel = document.createElement("div");
-    panel.style.cssText = [
-      "position:fixed",
-      "right:12px",
-      "bottom:24px",
-      "padding:10px 14px",
-      "font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace",
-      "color:#fff",
-      "background:rgba(0,0,0,0.45)",
-      "border-radius:6px",
-      "user-select:none",
-      // Above lil-gui (1001), whose root container reaches down the right
-      // edge in dev builds and would otherwise sit on top of the checkbox.
-      "z-index:1002",
-    ].join(";");
-
-    const title = document.createElement("div");
-    title.textContent = "SETTINGS";
-    title.style.cssText = "font-size:12px;letter-spacing:0.08em;opacity:0.85;margin-bottom:6px";
-
-    const label = document.createElement("label");
-    label.style.cssText = "display:flex;align-items:center;gap:8px;cursor:pointer";
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = this.aiCombatSettings.botsAttackPlayer;
-    checkbox.style.cssText = "width:16px;height:16px;margin:0;cursor:pointer";
-    const text = document.createElement("span");
-    text.textContent = "Bots attack you";
-    label.append(checkbox, text);
-
-    const hint = document.createElement("div");
-    hint.style.cssText = "font-size:11px;opacity:0.7;margin-top:4px";
-    const describe = (): void => {
-      hint.textContent = this.aiCombatSettings.botsAttackPlayer
-        ? "on — rivals alongside may punch or kick you"
-        : "off — bots only fight each other";
-    };
-    describe();
-
-    checkbox.addEventListener("change", () => {
-      this.aiCombatSettings.botsAttackPlayer = checkbox.checked;
-      describe();
-      // Give the keyboard back to the game: a focused checkbox would swallow
-      // the spacebar (pause) and toggle itself instead.
-      checkbox.blur();
-      console.log(`[Phase 7] bots attack you: ${checkbox.checked ? "ON" : "off"}`);
-    });
-
-    panel.append(title, label, hint);
-    // Hidden on touch devices for now: it sits over the GAS pedal at this
-    // screen size. Put it back once the mobile layout is finalized.
-    if (!this.mobileInput.active) document.body.appendChild(panel);
-  }
-
   private setPaused(paused: boolean): void {
     if (this.paused === paused) return;
     this.paused = paused;
@@ -769,7 +707,7 @@ export class Game {
           this.autopilotEngaged ? "O         AUTOPILOT — press O to take back over" : "O         autopilot",
           `T         transmission: ${controller.transmissionMode}${controller.transmissionMode === "manual" ? " (Q/E to shift)" : ""}`,
           "X/Z       knock off self / nearest rival",
-          `bots      fight each other; attack you: ${this.aiCombatSettings.botsAttackPlayer ? "ON" : "off"}`,
+          `bots      attack you after ${PLAYER_SAFE_DISTANCE} m: ${this.aiCombatSettings.botsAttackPlayer ? "ON" : "off"}`,
           ...(this.telemetry
             ? [
                 `telemetry ${this.telemetry.lastError ? "ERROR " + this.telemetry.lastError : `${this.telemetry.rowsWritten} rows`}` +

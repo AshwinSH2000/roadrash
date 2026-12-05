@@ -307,7 +307,7 @@ async function main(): Promise<void> {
   console.log(`seed ${SEED}\n`);
 
   // --- 1 ---
-  const offSetting: AiCombatSettings = { ...DEFAULT_AI_COMBAT_SETTINGS };
+  const offSetting: AiCombatSettings = { ...DEFAULT_AI_COMBAT_SETTINGS, botsAttackPlayer: false };
   const onSetting: AiCombatSettings = { ...DEFAULT_AI_COMBAT_SETTINGS, botsAttackPlayer: true };
   const whileOff = await settingOnPlate(offSetting, 15);
   const whileOn = await settingOnPlate(onSetting, 15);
@@ -316,10 +316,10 @@ async function main(): Promise<void> {
   console.log(`  bots attack you ON    ${whileOn === null ? "NEVER SWUNG" : `hit the player at ${whileOn.toFixed(1)} s`}`);
   if (whileOff !== null) failures.push("A bot attacked the player with the setting off.");
   if (whileOn === null) failures.push("A bot never attacked the player with the setting on.");
-  if (DEFAULT_AI_COMBAT_SETTINGS.botsAttackPlayer) failures.push("The default for 'bots attack you' is on; it must be off.");
+  if (!DEFAULT_AI_COMBAT_SETTINGS.botsAttackPlayer) failures.push("The default for 'bots attack you' is off; it must be on.");
 
   // --- 2 ---
-  console.log("\nRace, bots attack you OFF (the default):");
+  console.log("\nRace, bots attack you OFF:");
   const clean = await race(offSetting, SEED);
   printRace(clean);
   if (clean.finished < clean.total) failures.push(`${clean.total - clean.finished} rider(s) did not finish with combat on.`);

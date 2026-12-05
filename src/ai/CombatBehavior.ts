@@ -32,8 +32,8 @@ import type { RiderPersonality } from "./RiderPersonality";
  * for several seconds, by which time the road has usually separated them.
  *
  * Who may be attacked is a *setting*, not a personality trait: by default the
- * bots fight each other and leave the human alone. The switch that lets them
- * come for the player lives on screen (see `Game.createSettingsPanel`).
+ * bots fight each other and the human too, except that the human is left
+ * alone until `playerSafeUntil` (the first stretch of the race).
  *
  * No bot will engage anyone at all for a few seconds after the race starts
  * (`START_GRACE_MIN`/`MAX`, randomized per bot) — otherwise the dense
@@ -43,14 +43,17 @@ import type { RiderPersonality } from "./RiderPersonality";
  */
 
 export interface AiCombatSettings {
-  /** May bots attack the human player? Off by default — an opt-in on the screen. */
+  /** May bots attack the human player? On by default. */
   botsAttackPlayer: boolean;
+  /** The player cannot be attacked while their `distanceAlong` is below this (track metres). 0 = no protection. */
+  playerSafeUntil: number;
   /** May bots attack each other? On by default; the pack fighting is the point. */
   botsAttackBots: boolean;
 }
 
 export const DEFAULT_AI_COMBAT_SETTINGS: Readonly<AiCombatSettings> = {
-  botsAttackPlayer: false,
+  botsAttackPlayer: true,
+  playerSafeUntil: 0,
   botsAttackBots: true,
 };
 
@@ -289,14 +292,15 @@ export class CombatBehavior {
 
   /**
    * Who the settings allow this bot to hit at all. The player only when the
-   * on-screen switch says so; the bot itself, riders already on the ground
+   * setting allows it and they are past the safe stretch; the bot itself, riders already on the ground
    * and riders who have finished never. Also handed to `CombatSystem` with
    * every swing, so a strike aimed at one rider can't land on another this
    * bot isn't allowed to touch.
    */
   private readonly mayHit = (other: Racer): boolean => {
     if (other === this.self || !other.rider.isRiding || other.hasFinished) return false;
-    return other.isPlayer ? this.settings.botsAttackPlayer : this.settings.botsAttackBots;
+    if (!other.isPlayer) return this.settings.botsAttackBots;
+    return this.settings.botsAttackPlayer && other.distanceAlong >= this.settings.playerSafeUntil;
   };
 
   /** `mayHit`, plus: this bot is in a state to fight and the other rider is within the hunting window. */

@@ -122,8 +122,13 @@ export class HUD {
   private readonly minimapCtx: CanvasRenderingContext2D | null;
 
   private lastStandingsKey = "";
+  /** The keyboard hint is left off on a phone, which has a button instead. */
+  private readonly nitroName: string;
+  private readonly mobile: boolean;
 
   constructor(showDebug: boolean, mobile = false) {
+    this.mobile = mobile;
+    this.nitroName = mobile ? "NITRO" : "NITRO [N]";
     // --- top-left: position, clock, order --------------------------------
     const left = this.add(
       el("div", `position:fixed;left:16px;top:16px;display:flex;flex-direction:column;gap:8px;pointer-events:none;z-index:10;color:#fff`),
@@ -138,7 +143,7 @@ export class HUD {
     this.deadline = el("div", `font:500 12px/1 ${MONO};color:#ff9f1c;opacity:0.9;display:none`);
     this.standings = el(
       "div",
-      `display:grid;grid-template-columns:auto auto auto;gap:2px 10px;font:400 ${mobile ? 10 : 13}px/1.3 ${MONO};padding:${mobile ? "5px 7px" : "8px 10px"};background:${PANEL_BG};border-radius:6px;margin-top:4px`,
+      `display:grid;grid-template-columns:repeat(${mobile ? 4 : 3},auto);gap:2px 10px;font:400 ${mobile ? 10 : 13}px/1.3 ${MONO};padding:${mobile ? "5px 7px" : "8px 10px"};background:${PANEL_BG};border-radius:6px;margin-top:4px`,
     );
     left.append(posRow, this.clock, this.deadline, this.standings);
     // `of` is updated alongside position; keep a handle via closure.
@@ -219,7 +224,7 @@ export class HUD {
         : `position:fixed;left:16px;bottom:24px;width:${nitroWidth}px;height:14px;border:2px solid rgba(255,255,255,0.8);border-radius:4px;background:${PANEL_BG};pointer-events:none;z-index:10;box-sizing:border-box`,
     );
     this.nitroFill = el("div", "height:100%;width:100%;background:#3ddc84;transition:width 80ms linear");
-    this.nitroLabel = el("div", `position:absolute;left:0;top:-18px;font:12px/1 ${MONO};color:#fff;letter-spacing:0.08em`, "NITRO [N]");
+    this.nitroLabel = el("div", `position:absolute;left:0;top:-18px;font:12px/1 ${MONO};color:#fff;letter-spacing:0.08em`, this.nitroName);
     nitro.append(this.nitroFill, this.nitroLabel);
     if (mobile) bottom.appendChild(nitro);
     else this.add(nitro);
@@ -249,9 +254,16 @@ export class HUD {
   private readonly updateOf: (fieldSize: number) => void;
 
   private add<T extends HTMLElement>(node: T): T {
+    // Set only on a phone (see `MobileInputManager.mountUiScale`); 1 elsewhere.
+    node.style.setProperty("zoom", "var(--ui-scale, 1)");
     document.body.appendChild(node);
     this.nodes.push(node);
     return node;
+  }
+
+  /** Shows or hides everything the HUD draws. Uses `visibility`, leaving each part's own `display` alone. */
+  setVisible(visible: boolean): void {
+    for (const node of this.nodes) node.style.visibility = visible ? "" : "hidden";
   }
 
   /** Names the camera view on screen for a moment. */
@@ -316,8 +328,6 @@ export class HUD {
       this.status.textContent = "GET BACK ON THE BIKE";
     } else if (d.combat?.blocking) {
       this.status.textContent = "BLOCK";
-    } else if (d.combat && d.combat.kind !== null && d.combat.phase !== AttackPhase.IDLE) {
-      this.status.textContent = `${d.combat.kind.toUpperCase()}  ${d.combat.phase}`;
     } else {
       this.status.textContent = "";
     }
@@ -326,7 +336,7 @@ export class HUD {
     switch (d.nitro.state) {
       case NitroState.READY:
         this.nitroFill.style.background = "#3ddc84";
-        this.nitroLabel.textContent = "NITRO [N]  ready";
+        this.nitroLabel.textContent = `${this.nitroName}  ready`;
         break;
       case NitroState.ACTIVE:
         this.nitroFill.style.background = "#ff9f1c";
@@ -338,17 +348,28 @@ export class HUD {
         break;
     }
 
+    // A phone has room only for the player and the riders either side: two rows if first or last.
+    const me = d.standings.findIndex((s) => s.isPlayer);
+    const shown = d.standings
+      .map((s, i) => ({ s, place: i + 1 }))
+      .filter((_, i) => !this.mobile || Math.abs(i - me) <= 1);
+
     // The order list is rebuilt only when something in it changes; the gaps
     // are rounded to the metre so that's a few times a second, not 60.
-    const key = d.standings
-      .map((s) => `${s.name}|${s.hasFinished ? s.raceTime.toFixed(1) : Math.round(s.gap)}`)
+    const key = shown
+      .map(({ s, place }) => `${place}|${s.name}|${s.hasFinished ? s.raceTime.toFixed(1) : Math.round(s.gap)}`)
       .join(";");
     if (key !== this.lastStandingsKey) {
       this.lastStandingsKey = key;
       this.standings.replaceChildren();
-      d.standings.forEach((s, i) => {
+      for (const { s, place } of shown) {
         const style = s.isPlayer ? "color:#ffd27a;font-weight:700" : "";
-        this.standings.appendChild(el("div", `text-align:right;${style}`, `${i + 1}`));
+        // Green up for the rider in front, red down for the one behind, a yellow dot for the player.
+        if (this.mobile) {
+          const ahead = place - 1 < me;
+          this.standings.appendChild(el("div", `color:${s.isPlayer ? "#ffd27a" : ahead ? "#3ddc84" : "#ff4d4d"}`, s.isPlayer ? "\u25CF" : ahead ? "\u25B2" : "\u25BC"));
+        }
+        this.standings.appendChild(el("div", `text-align:right;${style}`, `${place}`));
         this.standings.appendChild(el("div", style, s.name));
         const detail = s.hasFinished
           ? formatRaceTime(s.raceTime)
@@ -356,7 +377,7 @@ export class HUD {
             ? ""
             : `${s.gap >= 0 ? "+" : ""}${s.gap.toFixed(0)} m`;
         this.standings.appendChild(el("div", `text-align:right;opacity:0.8;${style}`, detail));
-      });
+      }
     }
 
     this.drawMinimap(d.minimap);

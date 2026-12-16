@@ -4,7 +4,7 @@ import { DISPLAY, MONO, button, el, formatRaceTime, ordinal, overlay } from "./d
 /**
  * The end screen: Win / Lose / DNF, the player's position, the full order,
  * and two ways out — "Race Again" resets everyone to the start line in
- * place, "Change settings" goes back to the start screen (a page reload; the
+ * place, "Main menu" goes back to the start screen (a page reload; the
  * renderer is built from the quality preset and isn't reconfigured live).
  *
  * The race carries on behind it at half brightness: the bots still finish,
@@ -55,7 +55,7 @@ export class EndScreen {
     const buttons = el("div", `display:flex;gap:${mobile ? 10 : 16}px;margin-top:${mobile ? 8 : 14}px`);
     const again = button("Race again", true);
     again.addEventListener("click", () => this.onRaceAgain());
-    const settings = button("Change settings", false);
+    const settings = button("Main menu", false);
     settings.addEventListener("click", () => this.onChangeSettings());
     if (mobile) {
       for (const b of [again, settings]) {
@@ -65,9 +65,9 @@ export class EndScreen {
     }
     buttons.append(again, settings);
 
-    const hint = el("div", `font:400 ${mobile ? 10 : 12}px/1 ${MONO};opacity:0.5;letter-spacing:0.15em`, "ENTER = race again");
-
-    this.root.append(this.headline, this.subline, this.table, buttons, hint);
+    this.root.append(this.headline, this.subline, this.table, buttons);
+    // A phone has no Enter key to hint at.
+    if (!mobile) this.root.append(el("div", `font:400 12px/1 ${MONO};opacity:0.5;letter-spacing:0.15em`, "ENTER = race again"));
     document.body.appendChild(this.root);
     window.addEventListener("keydown", this.onKey);
   }

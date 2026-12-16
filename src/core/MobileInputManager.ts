@@ -2,8 +2,8 @@ import { DISPLAY, MONO, el } from "../ui/dom";
 
 /**
  * Touch/tilt input for phones: steer by tilting the device, throttle/brake
- * and the three action buttons via on-screen circles, pause by tapping
- * anywhere else, fullscreen in landscape. Only mounts anything when a touch
+ * and the action buttons via on-screen circles, pause by tapping
+ * the middle of the screen, fullscreen in landscape. Only mounts anything when a touch
  * device is detected, so desktop play (keyboard, via `InputManager`) is
  * untouched.
  *
@@ -89,15 +89,17 @@ export class MobileInputManager {
   private awaitingZero = false;
   private tiltGranted = false;
   private calibrateButton: HTMLButtonElement | null = null;
-  /** The five on-screen controls that must go dead while paused — everything but fullscreen. */
+  /** The on-screen controls that must go dead while paused — everything but fullscreen. */
   private lockableControls: HTMLElement[] = [];
 
   private punchJustPressed = false;
   private kickJustPressed = false;
   private nitroJustPressed = false;
-  private blockDown = false;
 
   private onBackgroundTap: (() => void) | null = null;
+  private onCameraTap: (() => void) | null = null;
+  private onTouchCancel: ((note: string) => void) | null = null;
+  private paused = false;
 
   constructor() {
     this.active = isTouchDevice();
@@ -122,17 +124,33 @@ export class MobileInputManager {
     return this.kickJustPressed;
   }
 
-  isBlockHeld(): boolean {
-    return this.blockDown;
-  }
-
   wasNitroPressed(): boolean {
     return this.nitroJustPressed;
+  }
+
+  /** True while a phone is held upright, behind the "rotate" animation. The race waits for this to clear. */
+  get needsRotate(): boolean {
+    return this.active && window.innerHeight > window.innerWidth;
+  }
+
+  /** Takes the way the phone is held on the next reading as "straight ahead". */
+  recenter(): void {
+    this.awaitingZero = true;
   }
 
   /** Fires once, the first time this session's background tap lands — e.g. wired to toggle pause. */
   setOnBackgroundTap(callback: () => void): void {
     this.onBackgroundTap = callback;
+  }
+
+  /** Fires when a touch is cancelled rather than lifted, with what was held at the time. */
+  setOnTouchCancel(callback: (note: string) => void): void {
+    this.onTouchCancel = callback;
+  }
+
+  /** Fires on each tap of the camera button. */
+  setOnCameraTap(callback: () => void): void {
+    this.onCameraTap = callback;
   }
 
   /** The tilt enable/recenter button, for `Game` to place inside its own pause overlay. */
@@ -148,6 +166,7 @@ export class MobileInputManager {
   }
 
   private mount(): void {
+    this.mountUiScale();
     this.mountBackgroundTapCatcher();
 
     const root = el(
@@ -164,51 +183,55 @@ export class MobileInputManager {
     const gas = this.buildPedal(
       "width:92px;height:92px;bottom:22px;right:22px;background:rgba(58,201,90,0.28);border-color:#3ac95a",
       "GAS",
-      () => (this.throttleDown = true),
-      () => (this.throttleDown = false),
     );
     const brake = this.buildPedal(
       "width:92px;height:92px;bottom:22px;left:22px;background:rgba(230,70,70,0.28);border-color:#e64646",
       "BRAKE",
-      () => (this.brakeDown = true),
-      () => (this.brakeDown = false),
     );
+    this.trackHeldPedals(gas, brake);
 
-    // Three action buttons in a row directly above the brake pedal.
-    const actionY = 22 + 92 + 10;
+    // Punch and kick hug the brake, mirrored about its upper-right diagonal with the same 14 px gap
+    // as between nitro and gas; nitro sits above the gas: a rider mostly
+    // holds the gas down, so the left thumb is the one free to fight. There is
+    // no block button on a phone, since hits come too fast to react to.
     const punch = this.buildPedal(
-      `width:56px;height:56px;bottom:${actionY}px;left:22px;background:rgba(230,70,70,0.28);border-color:#e64646;font-size:11px`,
+      `width:66px;height:66px;bottom:123px;left:66px;background:rgba(230,70,70,0.28);border-color:#e64646;font-size:12px`,
       "PUNCH",
       () => (this.punchJustPressed = true),
     );
     const kick = this.buildPedal(
-      `width:56px;height:56px;bottom:${actionY}px;left:86px;background:rgba(74,144,226,0.28);border-color:#4a90e2;font-size:11px`,
+      `width:66px;height:66px;bottom:66px;left:123px;background:rgba(74,144,226,0.28);border-color:#4a90e2;font-size:12px`,
       "KICK",
       () => (this.kickJustPressed = true),
     );
-    const block = this.buildPedal(
-      `width:56px;height:56px;bottom:${actionY + 66}px;left:22px;background:rgba(240,200,60,0.28);border-color:#f0c83c;font-size:11px`,
-      "BLOCK",
-      () => (this.blockDown = true),
-      () => (this.blockDown = false),
-    );
     const nitro = this.buildPedal(
-      `width:56px;height:56px;bottom:${actionY}px;left:150px;background:rgba(61,220,132,0.28);border-color:#3ddc84;font-size:11px`,
+      `width:66px;height:66px;bottom:128px;right:35px;background:rgba(61,220,132,0.28);border-color:#3ddc84;font-size:12px`,
       "NITRO",
       () => (this.nitroJustPressed = true),
     );
 
     const fullscreenButton = this.buildFullscreenButton();
+    const cameraButton = this.buildCameraButton();
 
     // Fullscreen is deliberately left out — it stays usable while paused.
-    this.lockableControls = [gas, brake, punch, kick, block, nitro];
+    this.lockableControls = [gas, brake, punch, kick, nitro, cameraButton];
 
-    root.append(gas, brake, punch, kick, block, nitro, fullscreenButton);
+    root.append(gas, brake, punch, kick, nitro, fullscreenButton, cameraButton);
+    root.style.setProperty("zoom", "var(--ui-scale, 1)");
     document.body.appendChild(root);
 
     this.mountFullscreen();
     this.mountOrientationLock();
     this.tryAutoEnableTilt();
+  }
+
+  /** Shows or hides the riding controls, so they are off the end screen. Fullscreen stays. */
+  setControlsVisible(visible: boolean): void {
+    for (const control of this.lockableControls) control.style.visibility = visible ? "" : "hidden";
+    if (!visible) {
+      this.throttleDown = false;
+      this.brakeDown = false;
+    }
   }
 
   /**
@@ -219,6 +242,7 @@ export class MobileInputManager {
    * mid-press, so a held throttle doesn't silently resume on unpause.
    */
   setPaused(paused: boolean): void {
+    this.paused = paused;
     if (this.calibrateButton) this.calibrateButton.style.display = paused ? "block" : "none";
     for (const control of this.lockableControls) {
       control.style.pointerEvents = paused ? "none" : "auto";
@@ -231,17 +255,20 @@ export class MobileInputManager {
   }
 
   /**
-   * A full-viewport tap target sitting under every button (see `mount`,
-   * which layers the buttons on top via z-index), so any tap that doesn't
-   * land on a control counts as "pause". A single fire per tap, forwarded
+   * A tap target over the middle half of the screen, the full height of it,
+   * that pauses the race. The outer quarters are left dead so a thumb that
+   * narrowly misses a button mid-race doesn't pause. A single fire per tap, forwarded
    * to whatever `Game` wires up via `setOnBackgroundTap`.
    */
   private mountBackgroundTapCatcher(): void {
     const catcher = el(
       "div",
-      "position:fixed;inset:0;z-index:5;pointer-events:auto;touch-action:none",
+      "position:fixed;top:0;bottom:0;left:25%;width:50%;z-index:5;pointer-events:auto;touch-action:none",
     );
     catcher.addEventListener("pointerdown", () => this.onBackgroundTap?.());
+    // The pause screen is up before the finger lifts, so the click the browser makes on release
+    // would land on whichever pause button is under it, or near it. Cancel that click.
+    catcher.addEventListener("touchend", (event) => event.preventDefault(), { passive: false });
     document.body.appendChild(catcher);
   }
 
@@ -339,7 +366,7 @@ export class MobileInputManager {
   private buildPedal(
     css: string,
     label: string,
-    onDown: () => void,
+    onDown?: () => void,
     onUp?: () => void,
   ): HTMLDivElement {
     const pedal = el(
@@ -367,6 +394,8 @@ export class MobileInputManager {
       ].join(";"),
       label,
     );
+    // Gas and brake have no callbacks here, `trackHeldPedals` drives them.
+    if (!onDown) return pedal;
     const setDown = (down: boolean): void => {
       if (down) onDown();
       else onUp?.();
@@ -379,6 +408,53 @@ export class MobileInputManager {
     pedal.addEventListener("pointerup", () => setDown(false));
     pedal.addEventListener("pointercancel", () => setDown(false));
     return pedal;
+  }
+
+  /**
+   * Gas and brake count whenever a finger is on them, however it got there: landing on the button,
+   * or sliding in from NITRO or from just outside. So this follows every finger on the screen by
+   * position, not by which element it first touched.
+   */
+  private trackHeldPedals(gas: HTMLElement, brake: HTMLElement): void {
+    const fingers = new Map<number, { x: number; y: number }>();
+    const isOn = (pedal: HTMLElement): boolean => {
+      if (this.paused || pedal.style.visibility === "hidden") return false;
+      const box = pedal.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      return [...fingers.values()].some((f) => Math.hypot(f.x - x, f.y - y) <= box.width / 2);
+    };
+    const apply = (): void => {
+      this.throttleDown = isOn(gas);
+      this.brakeDown = isOn(brake);
+      gas.style.filter = this.throttleDown ? "brightness(1.6)" : "";
+      brake.style.filter = this.brakeDown ? "brightness(1.6)" : "";
+    };
+    const move = (event: PointerEvent): void => {
+      fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      apply();
+    };
+    const lift = (event: PointerEvent): void => {
+      fingers.delete(event.pointerId);
+      apply();
+    };
+    window.addEventListener("pointerdown", move);
+    window.addEventListener("pointermove", (event) => {
+      if (fingers.has(event.pointerId)) move(event);
+    });
+    window.addEventListener("pointerup", lift);
+    window.addEventListener("pointercancel", (event) => {
+      // The browser or the phone took the touch away mid-press. Noted in the telemetry log.
+      this.onTouchCancel?.(`TOUCH_CANCEL gas=${this.throttleDown} brake=${this.brakeDown}`);
+      lift(event);
+    });
+    // A finger lifted while the page was in the background never reports it.
+    window.addEventListener("blur", () => {
+      fingers.clear();
+      apply();
+    });
+    // Without this a finger sliding over an empty part of the screen is taken as a scroll and cancelled.
+    document.body.style.touchAction = "none";
   }
 
   /**
@@ -430,6 +506,42 @@ export class MobileInputManager {
     return btn;
   }
 
+  /** Small and faint, tucked under the minimap: used rarely, so it stays out of the way. */
+  private buildCameraButton(): HTMLButtonElement {
+    const btn = el(
+      "button",
+      [
+        "position:fixed",
+        // Just below the minimap panel (16 px margin + 132 px tall).
+        "top:156px",
+        "right:16px",
+        "width:44px",
+        "height:36px",
+        "display:flex",
+        "align-items:center",
+        "justify-content:center",
+        "pointer-events:auto",
+        "appearance:none",
+        "padding:0",
+        "border-radius:8px",
+        "background:rgba(0,0,0,0.3)",
+        "color:#fff",
+        "border:1px solid rgba(255,255,255,0.35)",
+        "opacity:0.7",
+        "touch-action:none",
+        "-webkit-touch-callout:none",
+        "-webkit-user-select:none",
+        "-webkit-tap-highlight-color:transparent",
+      ].join(";"),
+    );
+    btn.setAttribute("aria-label", "Change camera");
+    btn.innerHTML =
+      '<svg width="22" height="18" viewBox="0 0 22 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">' +
+      '<path d="M2 5h4l2-3h6l2 3h4v11H2z"/><circle cx="11" cy="10" r="3.5"/></svg>';
+    btn.addEventListener("pointerdown", () => this.onCameraTap?.());
+    return btn;
+  }
+
   /** A brief, self-dismissing message — used for the one-off iOS fullscreen explanation. */
   private showToast(message: string): void {
     const toast = el(
@@ -452,6 +564,53 @@ export class MobileInputManager {
     );
     document.body.appendChild(toast);
     window.setTimeout(() => toast.remove(), 4000);
+  }
+
+  /**
+   * The phone layout is drawn for a screen 411 CSS px on its short side (a Pixel 6a in fullscreen).
+   * A larger "display size" setting, or a smaller phone, gives fewer px, so everything that takes
+   * `--ui-scale` (these controls, the HUD, the pause screen) is shrunk to keep the same arrangement.
+   */
+  private mountUiScale(): void {
+    const fit = (): void => {
+      const scale = Math.max(0.6, Math.min(1, Math.min(window.innerWidth, window.innerHeight) / 411));
+      document.documentElement.style.setProperty("--ui-scale", scale.toFixed(3));
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    // Stops the browser enlarging text inside boxes whose size is fixed.
+    document.documentElement.style.setProperty("-webkit-text-size-adjust", "none");
+    document.documentElement.style.setProperty("text-size-adjust", "none");
+  }
+
+  /** A phone outline that turns from upright to sideways, over and over. */
+  private buildRotateAnimation(): SVGSVGElement {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 120 120");
+    svg.setAttribute("width", "180");
+    svg.setAttribute("height", "180");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "4");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    // The phone, and an arrow round its top right showing which way to turn it.
+    svg.innerHTML =
+      '<g><rect x="40" y="24" width="40" height="72" rx="7"/><line x1="54" y1="87" x2="66" y2="87"/></g>' +
+      '<path d="M82 14a48 48 0 0 1 26 30" stroke="#ffd21f"/><path d="M99 39l10 7 6-11" stroke="#ffd21f"/>';
+    const phone = svg.querySelector("g")!;
+    phone.style.transformOrigin = "60px 60px";
+    phone.animate(
+      [
+        { transform: "rotate(0deg)", offset: 0 },
+        { transform: "rotate(0deg)", offset: 0.2 },
+        { transform: "rotate(90deg)", offset: 0.6 },
+        { transform: "rotate(90deg)", offset: 1 },
+      ],
+      { duration: 2200, iterations: Infinity, easing: "ease-in-out" },
+    );
+    return svg;
   }
 
   /**
@@ -486,19 +645,16 @@ export class MobileInputManager {
         "justify-content:center",
         "background:#000",
         "color:#fff",
-        "text-align:center",
-        "padding:24px",
-        "box-sizing:border-box",
-        `font:700 18px/1.5 ${DISPLAY}`,
       ].join(";"),
-      "Rotate your phone to landscape to play",
     );
+    overlay.setAttribute("aria-label", "Rotate your phone to landscape to play");
+    overlay.append(this.buildRotateAnimation());
     document.body.appendChild(overlay);
     // Decided from the window's own shape, and looked at again shortly after a rotation and twice a
     // second: iPhone Safari can report the new size a moment after the rotation event, and a media
     // query that was read too early stays wrong until the next resize.
     const syncOverlay = (): void => {
-      overlay.style.display = window.innerHeight > window.innerWidth ? "flex" : "none";
+      overlay.style.display = this.needsRotate ? "flex" : "none";
     };
     syncOverlay();
     window.addEventListener("resize", syncOverlay);

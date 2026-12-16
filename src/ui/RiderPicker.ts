@@ -55,6 +55,7 @@ export function createRiderPicker(initialIndex: number, onChange: (index: number
   const stage = el("div", `position:relative;width:min(680px,94vw);height:${height}px`);
   const canvas = el("canvas", "position:absolute;inset:0;width:100%;height:100%;display:block;cursor:pointer");
   stage.appendChild(canvas);
+  stage.className = "rr-stage";
 
   const arrowCss = [
     "position:absolute", "top:50%", "transform:translateY(-50%)", "z-index:2", "width:44px", "height:44px", "border-radius:50%",

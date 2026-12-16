@@ -50,7 +50,7 @@ export class PlayerController implements Driver {
     if (this.input.wasJustPressed(KICK_KEY) || (this.mobile?.wasKickPressed() ?? false)) {
       this.combat.request(this.self, AttackKind.KICK);
     }
-    this.combat.setBlock(this.self, this.input.isDown(BLOCK_KEY) || (this.mobile?.isBlockHeld() ?? false));
+    this.combat.setBlock(this.self, this.input.isDown(BLOCK_KEY));
     if (this.input.wasJustPressed(NITRO_KEY) || (this.mobile?.wasNitroPressed() ?? false)) {
       this.nitro.tryActivate();
     }

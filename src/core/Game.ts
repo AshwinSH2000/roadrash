@@ -306,10 +306,12 @@ export class Game {
     // The dev readout starts hidden even in dev — H brings it up. It sits
     // where the running order does, and the order is the thing to watch.
     this.hud = new HUD(false, this.mobileInput.active);
+    this.mobileInput.setOnCameraTap(() => this.cycleCamera());
+    this.mobileInput.setOnTouchCancel((note) => this.telemetry?.mark(note));
     this.endScreen = new EndScreen(
       () => this.restartRace(),
       // The renderer is built from the quality preset and never reconfigured
-      // live, so "change settings" is a fresh page with the start screen.
+      // live, so "main menu" is a fresh page with the start screen.
       () => window.location.reload(),
       this.mobileInput.active,
     );
@@ -517,22 +519,39 @@ export class Game {
     return player;
   }
 
-  /** Sets a pause-screen button's content to a small line icon followed by its label. */
-  private setIconLabel(button: HTMLButtonElement, icon: "gear" | "restart" | "quit", label: string): void {
+  /** A pause-screen button: a circle holding a line icon, with its label underneath. */
+  private setIconLabel(button: HTMLButtonElement, icon: "play" | "gear" | "restart" | "quit", label: string, colour = "#fff", filled = false): void {
     const paths: Record<typeof icon, string> = {
+      play: '<polygon points="7 4 20 12 7 20" fill="currentColor"/>',
       gear:
         '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
       restart: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
       quit: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
     };
-    button.style.display = "inline-flex";
-    button.style.alignItems = "center";
-    button.style.justifyContent = "center";
-    button.style.gap = "8px";
+    button.style.cssText = [
+      "pointer-events:auto",
+      "appearance:none",
+      "cursor:pointer",
+      "display:flex",
+      "flex-direction:column",
+      "align-items:center",
+      "gap:8px",
+      "width:96px",
+      "padding:0",
+      "background:none",
+      "border:none",
+      `color:${colour}`,
+      "font:600 12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace",
+      "letter-spacing:0.08em",
+      "text-transform:uppercase",
+      "-webkit-tap-highlight-color:transparent",
+    ].join(";");
+    const circle = document.createElement("span");
+    circle.style.cssText = `display:flex;align-items:center;justify-content:center;width:64px;height:64px;box-sizing:border-box;border-radius:50%;border:2px solid ${colour};background:${filled ? colour : "transparent"};color:${filled ? "#111" : colour}`;
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "16");
-    svg.setAttribute("height", "16");
+    svg.setAttribute("width", "26");
+    svg.setAttribute("height", "26");
     svg.setAttribute("fill", "none");
     svg.setAttribute("stroke", "currentColor");
     svg.setAttribute("stroke-width", "2");
@@ -542,7 +561,8 @@ export class Game {
     svg.innerHTML = paths[icon];
     const text = document.createElement("span");
     text.textContent = label;
-    button.replaceChildren(svg, text);
+    circle.append(svg);
+    button.replaceChildren(circle, text);
   }
 
   /**
@@ -570,108 +590,86 @@ export class Game {
       "z-index:20",
     ].join(";");
 
+    overlay.style.setProperty("zoom", "var(--ui-scale, 1)");
+
     const title = document.createElement("div");
     title.textContent = "PAUSED";
 
-    // Shared look for every secondary (non-resume) action button.
-    const secondaryButtonStyle = [
-      "pointer-events:auto",
-      "appearance:none",
-      "cursor:pointer",
-      "font:600 16px/1 ui-monospace,SFMono-Regular,Menlo,monospace",
-      "letter-spacing:0.1em",
-      "text-transform:uppercase",
-      "padding:10px 22px",
-      "border-radius:6px",
-      "background:transparent",
-      "color:#fff",
-      "border:2px solid rgba(255,255,255,0.7)",
-    ].join(";");
-
     const quit = document.createElement("button");
-    // A little extra separation above it, as the one destructive, "are you
-    // sure" action at the bottom of the stack.
-    quit.style.cssText = `${secondaryButtonStyle};margin-top:16px`;
-    this.setIconLabel(quit, "quit", "Quit Race");
+    this.setIconLabel(quit, "quit", "Quit Race", "#ff4d4d");
     quit.addEventListener("click", () => window.location.reload());
 
-    // Mobile: a big, unambiguous "resume" button is the primary action —
-    // the old plain-text "tap anywhere to resume" hint was easy to miss
-    // next to the (unrelated) recenter button, which used to be just as
-    // big and a brighter color, so thick fingers kept hitting recenter when
-    // they meant to resume. Resume now stands alone as the only button
-    // styled this way; recenter, restart and quit all share the plainer
-    // outline look below it.
     const resume = document.createElement("button");
-    resume.textContent = "Resume";
-    resume.style.cssText = [
-      "pointer-events:auto",
-      "appearance:none",
-      "cursor:pointer",
-      "font:800 20px/1 ui-monospace,SFMono-Regular,Menlo,monospace",
-      "letter-spacing:0.08em",
-      "text-transform:uppercase",
-      "padding:16px 28px",
-      "border-radius:24px",
-      "background:#ff9f1c",
-      "color:#111",
-      "border:2px solid #ff9f1c",
-      "box-shadow:0 4px 18px rgba(0,0,0,0.5)",
-    ].join(";");
+    this.setIconLabel(resume, "play", "Resume", "#ffd21f", true);
     resume.addEventListener("click", () => this.setPaused(false));
 
-    const recenter = this.mobileInput.getCalibrateButton();
-
     const restart = document.createElement("button");
-    restart.style.cssText = secondaryButtonStyle;
     this.setIconLabel(restart, "restart", "Restart");
     restart.addEventListener("click", () => this.restartRace());
 
-    overlay.append(title, resume);
-    if (!mobile) {
+    const [controls, list] = this.createControlsList(mobile);
 
-      // Desktop also has a keyboard shortcut — keep the hint under the button.
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:flex-start;justify-content:center;gap:12px;margin:8px 0";
+    row.append(resume, controls, restart, quit);
+
+    overlay.append(title, row);
+    const recenter = this.mobileInput.getCalibrateButton();
+    if (recenter) overlay.append(recenter);
+    if (!mobile) {
+      // Desktop also has a keyboard shortcut.
       const hint = document.createElement("div");
       hint.textContent = "or press spacebar";
       hint.style.cssText =
         "font:400 15px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:0.08em;opacity:0.85";
       overlay.append(hint);
-      overlay.append(...this.createControlsList(secondaryButtonStyle));
     }
-    if (recenter) overlay.append(recenter);
-    overlay.append(restart, quit);
+    overlay.append(list);
     document.body.appendChild(overlay);
     return overlay;
   }
 
-  /** A "Controls" button and the key list it opens, for the pause screen (desktop only). */
-  private createControlsList(buttonStyle: string): HTMLElement[] {
-    const rows: Array<[string, string]> = [
-      ["W / \u2191", "Throttle"],
-      ["S / \u2193", "Brake / reverse"],
-      ["A / \u2190", "Steer left"],
-      ["D / \u2192", "Steer right"],
-      ["P", "Punch"],
-      ["K", "Kick"],
-      ["L", "Block / duck"],
-      ["N", "Nitro"],
-      ["Shift + A / D", "Drift"],
-      ["T", "Switch automatic / manual gearbox"],
-      ["Q / E", "Shift down / up (manual gearbox)"],
-      ["C", "Change camera"],
-      ["O", "Autopilot on / off"],
-      ["Space", "Pause / resume"],
-    ];
+  /** A "Controls" button and the list it opens, for the pause screen: keys on desktop, touch controls on a phone. */
+  private createControlsList(mobile: boolean): [HTMLButtonElement, HTMLDivElement] {
+    const rows: Array<[string, string]> = mobile
+      ? [
+          ["Tilt", "Steer"],
+          ["GAS", "Throttle"],
+          ["BRAKE", "Brake / reverse"],
+          ["NITRO", "Boost"],
+          ["PUNCH", "Punch"],
+          ["KICK", "Kick"],
+          ["Camera icon", "Change view"],
+          ["Middle tap", "Pause"],
+        ]
+      : [
+          ["W / \u2191", "Throttle"],
+          ["S / \u2193", "Brake / reverse"],
+          ["A / \u2190", "Steer left"],
+          ["D / \u2192", "Steer right"],
+          ["P", "Punch"],
+          ["K", "Kick"],
+          ["L", "Block / duck"],
+          ["N", "Nitro"],
+          ["Shift + A / D", "Drift"],
+          ["T", "Switch automatic / manual gearbox"],
+          ["Q / E", "Shift down / up (manual gearbox)"],
+          ["C", "Change camera"],
+          ["O", "Autopilot on / off"],
+          ["Space", "Pause / resume"],
+        ];
     const list = document.createElement("div");
     list.style.cssText = [
       "display:none",
-      "grid-template-columns:max-content 1fr",
-      "gap:6px 22px",
+      // Two pairs a row on a phone, which is short of height in landscape.
+      mobile ? "grid-template-columns:repeat(2,max-content max-content)" : "grid-template-columns:max-content 1fr",
+      mobile ? "gap:4px 16px" : "gap:6px 22px",
       "padding:14px 22px",
-      "background:rgba(255,255,255,0.08)",
+      // Solid, so the race behind doesn't show through the text; the rest of the screen stays see-through.
+      "background:#1b1d22",
       "border:1px solid rgba(255,255,255,0.25)",
       "border-radius:8px",
-      "font:400 15px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace",
+      `font:400 ${mobile ? 12 : 15}px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace`,
       "letter-spacing:0.04em",
       "text-shadow:none",
     ].join(";");
@@ -684,15 +682,18 @@ export class Game {
       list.append(key, text);
     }
     const toggle = document.createElement("button");
-    toggle.style.cssText = buttonStyle;
     const setOpen = (open: boolean): void => {
       list.style.display = open ? "grid" : "none";
-      this.setIconLabel(toggle, "gear", open ? "Hide controls" : "Controls");
+      this.setIconLabel(toggle, "gear", open ? "Hide" : "Controls");
     };
     setOpen(false);
     toggle.addEventListener("click", () => setOpen(list.style.display === "none"));
     this.hideControlsList = () => setOpen(false);
     return [toggle, list];
+  }
+
+  private cycleCamera(): void {
+    this.hud.showCameraMode(CAMERA_LABELS[this.cameraRig.cycle()]);
   }
 
   private setPaused(paused: boolean): void {
@@ -1112,6 +1113,7 @@ export class Game {
     this.celebrationTime = -1;
     this.player.rider.setCelebration(null);
     this.endScreen.hide();
+    this.setRaceUiVisible(true);
     this.flow.restart();
     this.setPaused(false);
     console.log("[Phase 8] race restarted — everyone back on the grid.");
@@ -1137,9 +1139,16 @@ export class Game {
     );
   }
 
+  private setRaceUiVisible(visible: boolean): void {
+    this.hud.setVisible(visible);
+    this.mobileInput.setControlsVisible(visible);
+  }
+
   private showEndScreen(): void {
     const result = this.flow.outcome;
     if (result === null) return;
+    // A phone screen is too small for the race display behind the results.
+    if (this.mobileInput.active) this.setRaceUiVisible(false);
     this.endScreen.show({
       result,
       position: this.flow.position,
@@ -1240,7 +1249,12 @@ export class Game {
     if (pauseKeyDown && !this.pauseKeyWasDown) this.setPaused(!this.paused);
     this.pauseKeyWasDown = pauseKeyDown;
 
-    if (this.paused) {
+    // A phone held upright is looking at the "rotate" animation: the countdown doesn't start until
+    // it is turned, and turning it upright mid-race pauses.
+    const upright = this.mobileInput.needsRotate;
+    if (upright && this.flow.isRacing) this.setPaused(true);
+
+    if (this.paused || upright) {
       // Still drain the accumulator, so the time spent paused isn't banked up
       // and replayed as a burst of physics steps the moment we resume.
       this.accumulator.beginFrame(now);
@@ -1253,7 +1267,7 @@ export class Game {
     for (let i = 0; i < steps; i++) {
       if (this.input.wasJustPressed("KeyO")) this.setAutopilot(!this.autopilotEngaged);
       if (this.input.wasJustPressed("KeyT")) this.toggleTransmissionMode();
-      if (this.input.wasJustPressed("KeyC")) this.hud.showCameraMode(CAMERA_LABELS[this.cameraRig.cycle()]);
+      if (this.input.wasJustPressed("KeyC")) this.cycleCamera();
       if (this.input.wasJustPressed("KeyX")) this.debugKnockDown(this.player);
       if (this.input.wasJustPressed("KeyJ")) this.bikeJump(this.player);
       if (this.input.wasJustPressed("KeyB")) this.debugBigJump(this.player);
@@ -1315,6 +1329,9 @@ export class Game {
         firstFinishTime: this.firstFinishTime(),
         fieldSize: this.racers.length,
       });
+      // At the green light, take the way the phone is held now as straight ahead. The first reading
+      // may have been taken while it was still upright.
+      if (phase === RacePhase.COUNTDOWN && this.flow.isRacing) this.mobileInput.recenter();
       if (ended) this.onRaceEnd();
       if (this.endScreenTimer > 0) {
         this.endScreenTimer -= FIXED_DT;

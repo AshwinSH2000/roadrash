@@ -13,7 +13,7 @@ import { createRiderPicker } from "./RiderPicker";
 /**
  * The start screen: pick a quality preset (and, optionally, a course), then
  * start. Shown before anything is built, because the preset decides how the
- * renderer is created — which is also why "Change settings" on the end
+ * renderer is created — which is also why "Main menu" on the end
  * screen reloads the page rather than reconfiguring a live renderer.
  *
  * Resolves once, with the player's choice. The click that starts the race
@@ -96,6 +96,29 @@ const CONTROLS: readonly [string, string][] = [
   ["tilt", "steer (touch devices)"],
 ];
 
+/**
+ * A phone held upright: one centred column the width of the screen, a title that fits on one line,
+ * big touch targets, and nothing about keys. A media query, so turning the phone restyles at once.
+ * `!important` because every element here is styled inline.
+ */
+const PORTRAIT_PHONE_CSS = `
+@media (orientation: portrait) and (pointer: coarse) and (max-width: 600px) {
+  .rr-title { font-size: min(11vw, 48px) !important; white-space: nowrap; text-align: center; padding-left: 0.18em; }
+  .rr-keys { display: none !important; }
+  .rr-cards { width: min(380px, calc(100vw - 32px)); gap: 10px !important; }
+  .rr-cards > * { flex: 1 1 0; width: auto !important; padding: 18px 0 !important; font-size: 16px !important; }
+  .rr-start div { max-width: calc(100vw - 32px); }
+  .rr-course { width: calc(100% - 32px); max-width: 380px; }
+  .rr-course > select { flex: 1; padding: 14px 12px !important; }
+  .rr-action { flex-shrink: 0; width: calc(100% - 32px); max-width: 380px; padding: 18px 0 !important; }
+}
+@media (orientation: portrait) and (pointer: coarse) and (max-width: 600px) and (max-height: 700px) {
+  /* A short phone: tighten up so "Start race" and "Back" are on screen without scrolling. */
+  .rr-start { gap: 10px !important; padding: 12px 0 !important; }
+  .rr-stage { height: 180px !important; }
+  .rr-action { padding: 14px 0 !important; }
+}`;
+
 function cleanName(raw: string): string {
   return raw.replace(/\s+/g, " ").trim().slice(0, NAME_MAX) || "You";
 }
@@ -115,6 +138,7 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
   const touch = isTouchDevice();
   return new Promise((resolve) => {
     const root = overlay(40, 0.72);
+    root.className = "rr-start";
     root.style.display = "flex";
     // Short screens (a phone in landscape) are tighter and smaller. Centring is done with auto
     // margins on the first and last child, not `justify-content:center`, which would push the
@@ -132,6 +156,7 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
       `font:900 ${compact ? 34 : 56}px/1 ${DISPLAY};letter-spacing:0.18em;text-transform:uppercase;text-shadow:0 4px 24px rgba(0,0,0,0.8);flex-shrink:0`,
       "Road Rash",
     );
+    title.className = "rr-title";
     const subtitle = el(
       "div",
       `font:400 14px/1 ${MONO};letter-spacing:0.3em;opacity:0.7;margin-top:-8px`,
@@ -145,6 +170,7 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
       el("div", `font:600 13px/1 ${MONO};letter-spacing:0.2em;opacity:0.75`, "GRAPHICS QUALITY"),
     );
     const cards = el("div", "display:flex;gap:12px");
+    cards.className = "rr-cards";
     const cardEls = new Map<QualityLevel, HTMLDivElement>();
     const describe = el("div", `font:400 13px/1.4 ${MONO};opacity:0.7;min-height:1.4em;text-align:center`);
 
@@ -229,6 +255,7 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
 
     // --- course ----------------------------------------------------------
     const courseBlock = el("div", "display:flex;align-items:center;gap:12px");
+    courseBlock.className = "rr-course";
     courseBlock.appendChild(el("div", `font:600 13px/1 ${MONO};letter-spacing:0.2em;opacity:0.75`, "COURSE"));
     const select = el(
       "select",
@@ -260,6 +287,7 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
     const visibleControls = touch || !SHOW_TRANSMISSION_PICKER
       ? CONTROLS.filter(([key]) => key !== "Q / E" && key !== "T")
       : CONTROLS;
+    controls.className = "rr-keys";
     for (const [key, action] of visibleControls) {
       const item = el("div", "display:flex;gap:8px");
       item.append(el("span", "color:#ffd27a", key), el("span", "", action));
@@ -283,6 +311,7 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
       const block = el("div", "display:flex;flex-direction:column;gap:10px;align-items:center");
       block.appendChild(el("div", `font:600 13px/1 ${MONO};letter-spacing:0.2em;opacity:0.75`, heading));
       const row = el("div", "display:flex;gap:12px");
+      row.className = "rr-cards";
       const describeLine = el("div", `font:400 13px/1.4 ${MONO};opacity:0.7;min-height:1.4em;text-align:center`);
       const cardFor = new Map<T, HTMLDivElement>();
       const select = (value: T): void => {
@@ -346,6 +375,8 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
     const back = button("Back", false);
     back.style.display = "none";
     const hint = el("div", `font:400 12px/1 ${MONO};opacity:0.5;letter-spacing:0.15em`, "or press ENTER");
+    hint.className = "rr-keys";
+    start.className = back.className = "rr-action";
     const stepOne: HTMLElement[] = touch ? [qualityBlock, courseBlock, controls] : [qualityBlock, ...(SHOW_TRANSMISSION_PICKER ? [transmissionBlock] : []), courseBlock, controls];
     const stepTwo: HTMLElement[] = [seasonBlock, dayBlock];
     const stepThree: HTMLElement[] = [nameBlock, pickerBlock];
@@ -400,8 +431,9 @@ export function showStartScreen(options: StartScreenOptions): Promise<StartChoic
     window.addEventListener("keydown", onKey);
 
     title.style.marginTop = "auto";
-    hint.style.marginBottom = "auto";
-    root.append(title, subtitle, ...stepOne, ...stepTwo, ...stepThree, start, back, hint);
+    // Not on the hint, which is hidden on an upright phone: an empty box keeps the column centred.
+    const foot = el("div", "margin-bottom:auto;margin-top:-18px");
+    root.append(el("style", "", PORTRAIT_PHONE_CSS), title, subtitle, ...stepOne, ...stepTwo, ...stepThree, start, back, hint, foot);
     showStep(1);
     document.body.appendChild(root);
     start.focus();

@@ -6,7 +6,7 @@ import type { LoadingScreen } from "../ui/LoadingScreen";
 import { SurfaceRegistry } from "../physics/TerrainMaterial";
 import { FIXED_DT, FixedStepAccumulator } from "./Clock";
 import { InputManager } from "./InputManager";
-import { MobileInputManager } from "./MobileInputManager";
+import { MobileInputManager, isTouchDevice } from "./MobileInputManager";
 import { Bike } from "../entities/Bike";
 import { PlayerController } from "../entities/PlayerController";
 import { BrakeToStopDriver, Racer } from "../entities/Racer";
@@ -58,7 +58,14 @@ import {
   type BikeVisualsFactory,
 } from "../entities/BikeVisuals";
 import { LOCAL_FORWARD, LOCAL_RIGHT, WORLD_UP } from "../utils/Directions";
-import { Tutorial, TUTORIAL_CRUISE_SPEED, hasSeenTutorial, markTutorialSeen } from "./Tutorial";
+import {
+  Tutorial,
+  TUTORIAL_CRUISE_SPEED,
+  hasSeenTutorial,
+  markTutorialSeen,
+  type TutorialControl,
+} from "./Tutorial";
+import type { ControlName } from "./MobileInputManager";
 import { TutorialOverlay } from "../ui/TutorialOverlay";
 import { BUDDY_SIDE_GAP, BuddyDriver, IdleDriver } from "../ai/BuddyDriver";
 
@@ -124,8 +131,23 @@ interface PrebuiltWorld {
 const TUTORIAL_START_OFFSET = 45;
 /** How far behind the player a tutorial rider appears, before closing in alongside. */
 const BUDDY_START_BEHIND = 14;
+/** Seconds stuck while trying to move, in the tutorial, before the player is put back on the road. */
+const TUTORIAL_STALL_SECONDS = 2;
 /** Throttle gain for the tutorial's steady cruise, per m/s of speed short of the cruise speed. */
 const CRUISE_GAIN = 0.4;
+
+/** Keys behind each tutorial control; the steering keys are always live during the tutorial. */
+const TUTORIAL_KEYS: Record<TutorialControl, string[]> = {
+  gas: ["KeyW", "ArrowUp"],
+  brake: ["KeyS", "ArrowDown"],
+  punch: ["KeyP"],
+  kick: ["KeyK"],
+  nitro: ["KeyN"],
+  drift: ["ShiftLeft", "ShiftRight"],
+  camera: ["KeyC"],
+};
+const STEER_KEYS_LEFT = ["KeyA", "ArrowLeft"];
+const STEER_KEYS_RIGHT = ["KeyD", "ArrowRight"];
 
 /** Metres from the start line over which the player cannot be attacked. */
 const PLAYER_SAFE_DISTANCE = 200;
@@ -180,11 +202,13 @@ export class Game {
   private paused = false;
   /** The first-run tutorial while it is on, otherwise null. See `Tutorial`. */
   private tutorial: Tutorial | null = null;
-  private readonly tutorialOverlay = new TutorialOverlay(() => this.tutorial?.skip());
+  private readonly tutorialOverlay = new TutorialOverlay(() => this.tutorial?.skip(), isTouchDevice());
   /** The rider the tutorial has pulled alongside the player, and how many it has used so far. */
   private buddy: Racer | null = null;
   private buddyCount = 0;
   private tutorialFrozen = false;
+  /** Seconds the player has been going nowhere while the tutorial wants them moving. */
+  private tutorialStall = 0;
   /** Hides the pause screen's controls list again, so it opens closed each pause. */
   private hideControlsList: () => void = () => {};
   /** Previous frame's spacebar state, for edge detection — see `step`. */
@@ -359,7 +383,7 @@ export class Game {
   begin(): void {
     // A first visit on a phone opens with the tutorial; `?tutorial=1` forces it for testing.
     const forced = new URLSearchParams(window.location.search).get("tutorial") === "1";
-    if (this.mobileInput.active && (forced || !hasSeenTutorial())) this.startTutorial();
+    if (forced || !hasSeenTutorial()) this.startTutorial(false);
     window.requestAnimationFrame(this.tick);
   }
 
@@ -633,13 +657,11 @@ export class Game {
     const row = document.createElement("div");
     row.style.cssText = "display:flex;align-items:flex-start;justify-content:center;gap:12px;margin:8px 0";
     row.append(resume, controls, restart);
-    if (mobile) {
-      const tutorial = document.createElement("button");
-      this.setIconLabel(tutorial, "help", "Tutorial");
-      tutorial.addEventListener("click", () => this.startTutorial());
-      row.append(tutorial);
-    }
-    row.append(quit);
+    const tutorial = document.createElement("button");
+    this.setIconLabel(tutorial, "help", "Tutorial");
+    // The replay on a keyboard also covers drift and the camera.
+    tutorial.addEventListener("click", () => this.startTutorial(!mobile));
+    row.append(tutorial, quit);
 
     overlay.append(title, row);
     const recenter = this.mobileInput.getCalibrateButton();
@@ -1155,40 +1177,45 @@ export class Game {
    * tutorial. The other riders are held on the grid until it is over; the one the tutorial needs
    * is moved in beside the player when its step comes.
    */
-  private startTutorial(): void {
-    if (!this.mobileInput.active) return;
+  private startTutorial(advanced: boolean): void {
     this.restartRace();
     this.buddy = null;
     this.buddyCount = 0;
+    this.tutorialStall = 0;
     const distance = this.track.startDistance + TUTORIAL_START_OFFSET;
     this.player.bike.teleport(this.track.spawnPoint(distance, 0, 1.0), this.track.spawnRotation(distance));
     this.player.resetProjection();
     this.player.updateTrackPosition(this.track);
     this.countdown.hide();
+    const touch = this.mobileInput.active;
     this.tutorial = new Tutorial({
+      touch,
       playerSpeed: () => this.player.bike.forwardSpeed,
-      gasHeld: () => this.mobileInput.throttle > 0,
-      brakeHeld: () => this.mobileInput.throttle < 0,
-      steer: () => this.mobileInput.steer,
-      tiltReady: () => this.mobileInput.tiltReady,
+      gasHeld: () => this.mobileInput.throttle > 0 || this.input.isAnyDown(TUTORIAL_KEYS.gas),
+      brakeHeld: () => this.mobileInput.throttle < 0 || this.input.isAnyDown(TUTORIAL_KEYS.brake),
+      driftHeld: () => this.input.isAnyDown(TUTORIAL_KEYS.drift),
+      steer: () => this.steerInput(),
+      tiltReady: () => !touch || this.mobileInput.tiltReady,
       enableTilt: () => this.mobileInput.requestTilt(),
       recenterTilt: () => this.mobileInput.recenter(),
       wasPressed: (control) =>
         control === "kick"
-          ? this.mobileInput.wasKickPressed()
+          ? this.mobileInput.wasKickPressed() || this.input.wasJustPressed("KeyK")
           : control === "punch"
-            ? this.mobileInput.wasPunchPressed()
-            : this.mobileInput.wasNitroPressed(),
+            ? this.mobileInput.wasPunchPressed() || this.input.wasJustPressed("KeyP")
+            : control === "nitro"
+              ? this.mobileInput.wasNitroPressed() || this.input.wasJustPressed("KeyN")
+              : this.input.wasJustPressed("KeyC"),
       nitroActive: () => this.nitro.isActive,
       spawnBuddy: (again) => this.spawnTutorialBuddy(again),
       buddyBeside: () => this.buddyIsBeside(),
       releaseBuddy: () => {
         if (this.buddy) this.buddy.driver = new IdleDriver(this.buddy);
       },
-      setFocus: (allowed, highlight) => this.mobileInput.setTutorialFocus(allowed, highlight),
+      setFocus: (allowed, highlight) => this.setTutorialFocus(allowed, highlight),
       show: (card) => (card ? this.tutorialOverlay.show(card) : this.tutorialOverlay.hide()),
       finish: () => this.endTutorial(),
-    });
+    }, advanced);
     this.hud.setTutorialMode(true);
     this.tutorial.start();
   }
@@ -1199,20 +1226,64 @@ export class Game {
     this.tutorial = null;
     this.buddy = null;
     this.tutorialFrozen = false;
-    this.mobileInput.setTutorialFocus(null, null);
+    this.setTutorialFocus(null, null);
     this.tutorialOverlay.hide();
     this.hud.setTutorialMode(false);
     this.engineAudio.setPaused(false);
     this.restartRace();
   }
 
-  /** Steady throttle toward the cruise speed, with the player's own tilt still steering. */
+  /**
+   * Most keys and buttons are locked during the tutorial, reverse included, and the race clock that
+   * drives the normal stuck rescue is stopped. So a player who has run into a fence while the tutorial
+   * is pushing them forward would be stuck for good: put them back on the road instead.
+   */
+  private checkTutorialStall(): void {
+    const player = this.player;
+    const tryingToMove =
+      (this.tutorial?.cruise ?? false) ||
+      this.mobileInput.throttle > 0 ||
+      this.input.isAnyDown(TUTORIAL_KEYS.gas);
+    if (!player.rider.isRiding || !tryingToMove || Math.abs(player.bike.forwardSpeed) > 1) {
+      this.tutorialStall = 0;
+      return;
+    }
+    this.tutorialStall += FIXED_DT;
+    if (this.tutorialStall >= TUTORIAL_STALL_SECONDS) {
+      this.tutorialStall = 0;
+      this.rescue(player, "was stuck in the tutorial");
+    }
+  }
+
+  /** Tilt plus the steering keys, summed and clamped the way `PlayerController` does. */
+  private steerInput(): number {
+    const keys =
+      (this.input.isAnyDown(STEER_KEYS_RIGHT) ? 1 : 0) - (this.input.isAnyDown(STEER_KEYS_LEFT) ? 1 : 0);
+    return THREE.MathUtils.clamp(keys + this.mobileInput.steer, -1, 1);
+  }
+
+  /**
+   * Limits the touch controls and the keyboard to what the current step teaches. Steering stays
+   * live on a keyboard throughout, as tilt does on a phone. `null` puts everything back.
+   */
+  private setTutorialFocus(allowed: TutorialControl[] | null, highlight: TutorialControl | null): void {
+    const touchControl = (c: TutorialControl | null): c is ControlName => c !== null && c !== "drift";
+    this.mobileInput.setTutorialFocus(
+      allowed ? allowed.filter(touchControl) : null,
+      touchControl(highlight) ? highlight : null,
+    );
+    this.input.setAllowedKeys(
+      allowed ? [...STEER_KEYS_LEFT, ...STEER_KEYS_RIGHT, ...allowed.flatMap((c) => TUTORIAL_KEYS[c])] : null,
+    );
+  }
+
+  /** Steady throttle toward the cruise speed, with the player's own steering still applied. */
   private cruisePlayer(): void {
     const bike = this.player.bike;
     const throttle = this.nitro.isActive
       ? 1
       : THREE.MathUtils.clamp((TUTORIAL_CRUISE_SPEED - bike.forwardSpeed) * CRUISE_GAIN, 0, 1);
-    bike.setInput(throttle, this.mobileInput.steer);
+    bike.setInput(throttle, this.steerInput());
   }
 
   /** Moves the next opponent to just behind the player, up to speed, to close in alongside. */
@@ -1438,6 +1509,7 @@ export class Game {
         this.nitro.tick(FIXED_DT);
         for (const racer of this.racers) if (live(racer)) racer.tickDriver(FIXED_DT);
         if (this.tutorial?.cruise && this.player.rider.isRiding) this.cruisePlayer();
+        this.checkTutorialStall();
         this.player.bike.controller.setBoost(this.nitro.isActive, this.nitro.isTurbo, this.nitro.isHyper);
       } else if (phase === RacePhase.COUNTDOWN) {
         // Bikes sit on the grid with the engines idling and the brakes on:
@@ -1512,9 +1584,13 @@ export class Game {
     }
 
     const frameDelta = this.accumulator.frameDelta;
+    // Held by the tutorial: no physics step ran, so the leftover fraction of a step changes every frame and
+    // blending the last two states by it would shake every rider. Draw the latest state, still.
+    const drawAlpha = frozen ? 1 : this.accumulator.alpha;
+    const drawDelta = frozen ? 0 : frameDelta;
     for (const racer of this.racers) {
-      racer.bike.syncRender(this.accumulator.alpha, frameDelta);
-      racer.rider.syncRender(this.accumulator.alpha);
+      racer.bike.syncRender(drawAlpha, drawDelta);
+      racer.rider.syncRender(drawAlpha);
     }
     // The camera watches the rider, not the bike, once they've been thrown off.
     for (const racer of this.racers) racer.rider.setDetailDistance(this.camera.position.distanceTo(racer.bike.worldPosition));

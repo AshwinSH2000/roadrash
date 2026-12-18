@@ -274,12 +274,17 @@ export class HUD {
     for (const node of this.nodes) node.style.visibility = visible ? "" : "hidden";
   }
 
-  /** The tutorial has its own card and button at the top and bottom: hide the HUD parts that sit under them. */
+  /**
+   * The tutorial has its own card at the top: hide the course name and progress bar that sit under it.
+   * On a phone its skip button is at the bottom too, so the nitro bar goes as well and the speed block
+   * is raised to where it was with the bar under it.
+   */
   setTutorialMode(on: boolean): void {
     this.courseBox.style.display = on ? "none" : "";
+    if (!this.mobile) return;
     this.nitroBar.style.display = on ? "none" : "";
     // The nitro bar and its gap are 32 px: with it gone the speed block would drop onto the skip button.
-    if (this.mobile) this.bottomBox.style.bottom = on ? "54px" : "22px";
+    this.bottomBox.style.bottom = on ? "54px" : "22px";
   }
 
   /** Names the camera view on screen for a moment. */

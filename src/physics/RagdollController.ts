@@ -7,8 +7,9 @@ import { GROUPS_RIDER } from "./CollisionGroups";
  * A simplified jointed ragdoll for knocked-off riders.
  *
  * Eleven bodies: pelvis, torso, head, and an upper and lower segment per limb,
- * joined by ball joints at the shoulders, hips and neck and limited hinges at
- * the elbows and knees. Limbs were a single capsule each at first, because
+ * joined by ball joints at the neck and spine, limited hinges at the elbows and
+ * knees, and at the shoulders and hips a chain of three limited hinges (see
+ * `BoneSpec.limits`) so a limb stops at the range a real joint has. Limbs were a single capsule each at first, because
  * every extra joint is another constraint for the solver to fight over and
  * fewer, heavier bodies settle far more reliably — and "settles reliably" is
  * the actual requirement, since the recovery state machine can't advance
@@ -40,7 +41,7 @@ export interface BoneSpec {
    * joint, limited to this range of angles (radians, right-handed about +X
    * measured from the straight pose), so limbs fold the way limbs do.
    */
-  hinge?: { min: number; max: number };
+  hinge?: { min: number; max: number; /** Angle the joint is eased toward, a little bent like a relaxed limb. */ rest: number };
   /**
    * Muscle tone on a ball joint: how hard it pulls the bone back toward the
    * straight pose, and how much it resists being swung. Without it every
@@ -51,7 +52,19 @@ export interface BoneSpec {
    * stiffens sharply: a joint's range, so a spine cannot fold double or a
    * neck turn the head backwards.
    */
-  tone?: { frequency: number; damping: number; limit: number };
+  tone?: { frequency: number; damping: number; limit: number; /** Smallest tone scale, so the joint never goes fully limp. */ floor?: number };
+  /**
+   * Shoulders and hips: the range of a real ball joint, as hard stops. Rapier's ball joint has no
+   * limits, and a spring cannot hold a limb against the whip of a fall, so the joint is built as three
+   * hinges in a row (about X, then Z, then the limb's own length) through two small bodies with no
+   * collider, each hinge with its own limits. Swing about the rider's X axis (negative is the limb
+   * going forward, positive back) and about Z (`out` positive is away from the body, `in` across it),
+   * and the twist about the limb's length, in radians. The tone's frequency and damping tune a motor
+   * on each hinge that eases the limb back toward straight.
+   */
+  limits?: { x: [number, number]; out: number; in: number; twist: number };
+  /** +1 for the rider's left side (+X), -1 for the right, which mirrors the outward swing. */
+  side?: 1 | -1;
 }
 
 /**
@@ -62,8 +75,19 @@ export interface BoneSpec {
  */
 const SPINE_TONE = { frequency: 13, damping: 0.6, limit: 0.5 };
 const NECK_TONE = { frequency: 14, damping: 0.7, limit: 0.6 };
-const SHOULDER_TONE = { frequency: 8, damping: 0.5, limit: 1.8 };
-const HIP_TONE = { frequency: 10, damping: 0.6, limit: 1.1 };
+const SHOULDER_TONE = { frequency: 9, damping: 0.7, limit: 1.8, floor: 0.12 };
+const HIP_TONE = { frequency: 11, damping: 0.75, limit: 1.1, floor: 0.15 };
+/** Hip: the leg swings forward a long way, back a little, out some, and barely across; little twist. */
+const HIP_LIMITS = { x: [-1.6, 0.45] as [number, number], out: 0.75, in: 0.3, twist: 0.45 };
+/** Shoulder: the arm goes overhead forward, less far back, out wide, and little across the chest. */
+const SHOULDER_LIMITS = { x: [-2.6, 1.0] as [number, number], out: 2.4, in: 0.6, twist: 0.9 };
+/** Elbows and knees: a spring and damper on the joint's motor, so it resists folding rather than flopping. */
+const HINGE_FREQUENCY = 9;
+const HINGE_DAMPING = 0.8;
+const HINGE_FLOOR = 0.2;
+/** The two small bodies a shoulder or hip passes through: mass in kg and radius in metres. */
+const GIMBAL_MASS = 0.5;
+const GIMBAL_RADIUS = 0.1;
 
 export const RAGDOLL_TONE = { scale: 1 };
 /** Seconds the tone holds at full strength after the fall begins, then the seconds it takes to let go. */
@@ -71,8 +95,8 @@ const TONE_HOLD = 1.2;
 const TONE_RELAX = 1.5;
 
 /** Knees fold the shin backward and elbows the forearm forward; neither bends the other way. */
-const KNEE_LIMITS = { min: 0, max: 2.5 };
-const ELBOW_LIMITS = { min: -2.5, max: 0 };
+const KNEE_LIMITS = { min: 0, max: 2.4, rest: 0.25 };
+const ELBOW_LIMITS = { min: -2.4, max: 0, rest: -0.25 };
 
 export const BONES: readonly BoneSpec[] = [
   { name: "pelvis", offset: new THREE.Vector3(0, 0, 0), halfHeight: 0.1, radius: 0.15, mass: RIDER_MASS * 0.2 },
@@ -108,6 +132,8 @@ export const BONES: readonly BoneSpec[] = [
     anchorOnParent: new THREE.Vector3(0.17, 0.14, 0),
     anchorOnSelf: new THREE.Vector3(0, 0.16, 0),
     tone: SHOULDER_TONE,
+    limits: SHOULDER_LIMITS,
+    side: 1,
   },
   {
     name: "foreArmLeft",
@@ -130,6 +156,8 @@ export const BONES: readonly BoneSpec[] = [
     anchorOnParent: new THREE.Vector3(-0.17, 0.14, 0),
     anchorOnSelf: new THREE.Vector3(0, 0.16, 0),
     tone: SHOULDER_TONE,
+    limits: SHOULDER_LIMITS,
+    side: -1,
   },
   {
     name: "foreArmRight",
@@ -152,6 +180,8 @@ export const BONES: readonly BoneSpec[] = [
     anchorOnParent: new THREE.Vector3(0.11, -0.12, 0),
     anchorOnSelf: new THREE.Vector3(0, 0.21, 0),
     tone: HIP_TONE,
+    limits: HIP_LIMITS,
+    side: 1,
   },
   {
     name: "lowerLegLeft",
@@ -174,6 +204,8 @@ export const BONES: readonly BoneSpec[] = [
     anchorOnParent: new THREE.Vector3(-0.11, -0.12, 0),
     anchorOnSelf: new THREE.Vector3(0, 0.21, 0),
     tone: HIP_TONE,
+    limits: HIP_LIMITS,
+    side: -1,
   },
   {
     name: "lowerLegRight",
@@ -227,6 +259,10 @@ interface Bone {
 export class RagdollController {
   private bones: Bone[] = [];
   private joints: RAPIER.ImpulseJoint[] = [];
+  /** The small bodies inside shoulders and hips; no collider, so nothing else sees them. */
+  private gimbalBodies: RAPIER.RigidBody[] = [];
+  /** Every hinge with a motor (elbows, knees, and the three in each shoulder and hip), tuned by `tuneMotors`. */
+  private motors: Array<{ joint: RAPIER.RevoluteImpulseJoint; rest: number; frequency: number; damping: number; floor: number }> = [];
   private readonly group = new THREE.Group();
 
   private stillFor = 0;
@@ -330,17 +366,91 @@ export class RagdollController {
       if (!spec.parent || !spec.anchorOnParent || !spec.anchorOnSelf) continue;
       const parent = byName.get(spec.parent);
       if (!parent) continue;
+      if (spec.limits) {
+        this.joinThroughGimbal(parent, bone, spec.limits, spec.side ?? 1, spec.tone, orientation);
+        continue;
+      }
       const hinge = spec.hinge;
       const data = hinge
         ? RAPIER.JointData.revolute(spec.anchorOnParent, spec.anchorOnSelf, { x: 1, y: 0, z: 0 })
         : RAPIER.JointData.spherical(spec.anchorOnParent, spec.anchorOnSelf);
       const joint = this.physics.world.createImpulseJoint(data, parent.body, bone.body, true);
-      if (hinge) (joint as RAPIER.RevoluteImpulseJoint).setLimits(hinge.min, hinge.max);
+      if (hinge) {
+        const revolute = joint as RAPIER.RevoluteImpulseJoint;
+        revolute.setLimits(hinge.min, hinge.max);
+        this.addMotor(revolute, hinge.rest, HINGE_FREQUENCY, HINGE_DAMPING, HINGE_FLOOR);
+      }
       this.joints.push(joint);
     }
 
     const torso = byName.get("torso");
     torso?.body.applyImpulse({ x: impulse.x, y: impulse.y, z: impulse.z }, true);
+  }
+
+  /**
+   * A shoulder or hip: parent, hinge about X, small body, hinge about Z, small body, hinge about the
+   * limb's length, limb. The joint sits where the limb's anchor is on the parent; at the start all the
+   * bodies share one orientation, so every hinge reads zero and the limits are measured from straight.
+   */
+  private joinThroughGimbal(
+    parent: Bone,
+    limb: Bone,
+    limits: NonNullable<BoneSpec["limits"]>,
+    side: 1 | -1,
+    tone: BoneSpec["tone"],
+    orientation: THREE.Quaternion,
+  ): void {
+    const spec = limb.spec;
+    const anchor = spec.anchorOnParent!;
+    // World position of the joint, from the parent's own spawn pose.
+    const pt = parent.body.translation();
+    const at = this.tmpVec.copy(anchor).applyQuaternion(orientation);
+    const gimbal = (): RAPIER.RigidBody => {
+      const body = this.physics.world.createRigidBody(
+        RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(pt.x + at.x, pt.y + at.y, pt.z + at.z)
+          .setRotation({ x: orientation.x, y: orientation.y, z: orientation.z, w: orientation.w })
+          .setLinvel(parent.body.linvel().x, parent.body.linvel().y, parent.body.linvel().z)
+          .setLinearDamping(0.45)
+          .setAngularDamping(1.6),
+      );
+      // A collider only for its mass and inertia; it belongs to no group, so nothing touches it.
+      this.physics.world.createCollider(RAPIER.ColliderDesc.ball(GIMBAL_RADIUS).setMass(GIMBAL_MASS).setCollisionGroups(0), body);
+      this.gimbalBodies.push(body);
+      return body;
+    };
+    const first = gimbal();
+    const second = gimbal();
+    const zero = { x: 0, y: 0, z: 0 };
+    const frequency = tone?.frequency ?? 9;
+    const damping = tone?.damping ?? 0.7;
+    const floor = tone?.floor ?? 0;
+    const link = (
+      a: RAPIER.RigidBody,
+      anchorA: THREE.Vector3 | typeof zero,
+      b: RAPIER.RigidBody,
+      anchorB: THREE.Vector3 | typeof zero,
+      axis: { x: number; y: number; z: number },
+      min: number,
+      max: number,
+    ): void => {
+      const joint = this.physics.world.createImpulseJoint(RAPIER.JointData.revolute(anchorA, anchorB, axis), a, b, true) as RAPIER.RevoluteImpulseJoint;
+      joint.setLimits(min, max);
+      this.addMotor(joint, 0, frequency, damping, floor);
+      this.joints.push(joint);
+    };
+    // Outward is positive about Z on the left (+X) and negative on the right.
+    const zMin = side === 1 ? -limits.in : -limits.out;
+    const zMax = side === 1 ? limits.out : limits.in;
+    link(parent.body, anchor, first, zero, { x: 1, y: 0, z: 0 }, limits.x[0], limits.x[1]);
+    link(first, zero, second, zero, { x: 0, y: 0, z: 1 }, zMin, zMax);
+    link(second, zero, limb.body, spec.anchorOnSelf!, { x: 0, y: 1, z: 0 }, -limits.twist, limits.twist);
+  }
+
+  private addMotor(joint: RAPIER.RevoluteImpulseJoint, rest: number, frequency: number, damping: number, floor: number): void {
+    // Acceleration-based: the same numbers suit a light forearm and a heavier shin.
+    joint.configureMotorModel(RAPIER.MotorModel.AccelerationBased);
+    this.motors.push({ joint, rest, frequency, damping, floor });
   }
 
   private capsuleVisual(spec: BoneSpec): THREE.Object3D {
@@ -361,6 +471,7 @@ export class RagdollController {
     this.aliveFor += dtSeconds;
     this.captureBones();
     this.applyTone(dtSeconds);
+    this.tuneMotors();
 
     let moving = false;
     for (const bone of this.bones) {
@@ -374,6 +485,26 @@ export class RagdollController {
 
     this.stillFor = moving ? 0 : this.stillFor + dtSeconds;
     return this.stillFor >= SETTLE_HOLD || this.aliveFor >= SETTLE_TIMEOUT;
+  }
+
+  /** Tone strength now: full while the fall is on, easing off once the body is down. */
+  private toneScale(): number {
+    const relax = THREE.MathUtils.clamp((this.aliveFor - TONE_HOLD) / TONE_RELAX, 0, 1);
+    return RAGDOLL_TONE.scale * (1 - relax * relax * (3 - 2 * relax));
+  }
+
+  /**
+   * Every limb hinge resists folding: a spring toward its rest angle and a damper, easing with the
+   * tone down to the joint's floor so it never goes fully limp. Without this a hinge is a free door
+   * that swings to its stop on every jolt.
+   */
+  private tuneMotors(): void {
+    const scale = this.toneScale();
+    for (const { joint, rest, frequency, damping, floor } of this.motors) {
+      const s = Math.max(scale, RAGDOLL_TONE.scale > 0 ? floor : 0);
+      const w0 = frequency * Math.sqrt(s);
+      joint.configureMotorPosition(rest, w0 * w0, 2 * damping * w0);
+    }
   }
 
   private meanInertia(body: RAPIER.RigidBody): number {
@@ -392,14 +523,14 @@ export class RagdollController {
     // The muscles hold the body's shape through the tumble and let go once
     // it is down, so it lies the way a body lies rather than staying braced —
     // and the settle test is not fighting a tone that never lets go.
-    const relax = THREE.MathUtils.clamp((this.aliveFor - TONE_HOLD) / TONE_RELAX, 0, 1);
-    const scale = RAGDOLL_TONE.scale * (1 - relax * relax * (3 - 2 * relax));
+    const scale = this.toneScale();
     if (scale <= 0.001) return;
     const byName = new Map(this.bones.map((b) => [b.spec.name, b]));
     for (const bone of this.bones) {
       const tone = bone.spec.tone;
       const parent = bone.spec.parent ? byName.get(bone.spec.parent) : undefined;
-      if (!tone || !parent) continue;
+      // Limb joints are hinges with their own motors; this is for the spherical ones.
+      if (!tone || !parent || bone.spec.limits) continue;
 
       const pr = parent.body.rotation();
       const cr = bone.body.rotation();
@@ -485,6 +616,9 @@ export class RagdollController {
   despawn(): void {
     for (const joint of this.joints) this.physics.world.removeImpulseJoint(joint, true);
     this.joints = [];
+    this.motors = [];
+    for (const body of this.gimbalBodies) this.physics.world.removeRigidBody(body);
+    this.gimbalBodies = [];
     for (const bone of this.bones) {
       // Removing the body removes its colliders with it.
       this.physics.world.removeRigidBody(bone.body);

@@ -115,6 +115,11 @@ export class HUD {
   private readonly gForceValue: HTMLDivElement;
   private readonly gForceBar: HTMLDivElement;
   private readonly gVignette: HTMLDivElement;
+  /** Course name with the progress bar, and the nitro bar: both hidden during the tutorial. */
+  private readonly courseBox: HTMLDivElement;
+  private readonly nitroBar: HTMLDivElement;
+  /** Speed, gear and status block; raised in the tutorial to sit where it does with the nitro bar under it. */
+  private readonly bottomBox: HTMLDivElement;
   private readonly nitroFill: HTMLDivElement;
   private readonly nitroLabel: HTMLDivElement;
   private readonly debug: HTMLPreElement;
@@ -163,6 +168,7 @@ export class HUD {
     const flag = el("div", "position:absolute;right:-2px;top:-9px;width:4px;height:16px;background:#fff");
     bar.append(this.progressFill, this.progressMarker, flag);
     top.append(this.course, bar);
+    this.courseBox = top;
 
     // --- upper-centre: wrong-way warning ----------------------------------
     this.wrongWay = this.add(
@@ -203,6 +209,7 @@ export class HUD {
     const bottom = this.add(
       el("div", "position:fixed;left:50%;bottom:22px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;pointer-events:none;z-index:10;color:#fff;text-shadow:0 3px 14px rgba(0,0,0,0.85)"),
     );
+    this.bottomBox = bottom;
     this.status = el("div", `font:600 14px/1 ${MONO};letter-spacing:0.15em;min-height:14px;margin-bottom:6px;color:#ffd27a`);
     const speedRow = el("div", "display:flex;align-items:baseline;gap:8px");
     this.speed = el("div", `font:italic 900 64px/1 ${DISPLAY};letter-spacing:-0.02em;min-width:2.2em;text-align:right`);
@@ -226,6 +233,7 @@ export class HUD {
     this.nitroFill = el("div", "height:100%;width:100%;background:#3ddc84;transition:width 80ms linear");
     this.nitroLabel = el("div", `position:absolute;left:0;top:-18px;font:12px/1 ${MONO};color:#fff;letter-spacing:0.08em`, this.nitroName);
     nitro.append(this.nitroFill, this.nitroLabel);
+    this.nitroBar = nitro;
     if (mobile) bottom.appendChild(nitro);
     else this.add(nitro);
 
@@ -264,6 +272,14 @@ export class HUD {
   /** Shows or hides everything the HUD draws. Uses `visibility`, leaving each part's own `display` alone. */
   setVisible(visible: boolean): void {
     for (const node of this.nodes) node.style.visibility = visible ? "" : "hidden";
+  }
+
+  /** The tutorial has its own card and button at the top and bottom: hide the HUD parts that sit under them. */
+  setTutorialMode(on: boolean): void {
+    this.courseBox.style.display = on ? "none" : "";
+    this.nitroBar.style.display = on ? "none" : "";
+    // The nitro bar and its gap are 32 px: with it gone the speed block would drop onto the skip button.
+    if (this.mobile) this.bottomBox.style.bottom = on ? "54px" : "22px";
   }
 
   /** Names the camera view on screen for a moment. */

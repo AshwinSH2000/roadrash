@@ -78,6 +78,9 @@ function tiltDegrees(event: DeviceOrientationEvent): number {
   }
 }
 
+/** The on-screen controls the tutorial can allow, block and point at. */
+export type ControlName = "gas" | "brake" | "punch" | "kick" | "nitro" | "camera";
+
 export class MobileInputManager {
   /** Whether this device got a touch UI at all. Desktop keyboard play checks nothing here. */
   readonly active: boolean;
@@ -95,6 +98,15 @@ export class MobileInputManager {
   private punchJustPressed = false;
   private kickJustPressed = false;
   private nitroJustPressed = false;
+
+  /** Every on-screen control by name, for the tutorial to dim and point at. */
+  private readonly controlByName = new Map<ControlName, HTMLElement>();
+  /** While the tutorial runs, the only controls that respond; null means all of them do. */
+  private allowedControls: Set<ControlName> | null = null;
+  /** Re-reads the fingers on gas and brake, after the allowed set changed under a held finger. */
+  private refreshPedals: () => void = () => {};
+  private focusArrow: HTMLElement | null = null;
+  private focusAnimations: Animation[] = [];
 
   private onBackgroundTap: (() => void) | null = null;
   private onCameraTap: (() => void) | null = null;
@@ -126,6 +138,65 @@ export class MobileInputManager {
 
   wasNitroPressed(): boolean {
     return this.nitroJustPressed;
+  }
+
+  private isAllowed(name: ControlName): boolean {
+    return !this.allowedControls || this.allowedControls.has(name);
+  }
+
+  /**
+   * Tutorial mode: only the listed controls respond, the rest are dimmed and ignore touches
+   * (a held finger on a blocked gas or brake stops counting at once). `highlight` gets a pulsing
+   * ring and an arrow. `null` for `allowed` puts everything back to normal.
+   */
+  setTutorialFocus(allowed: ControlName[] | null, highlight: ControlName | null): void {
+    this.allowedControls = allowed ? new Set(allowed) : null;
+    this.focusArrow?.remove();
+    this.focusArrow = null;
+    for (const animation of this.focusAnimations) animation.cancel();
+    this.focusAnimations = [];
+    for (const [name, control] of this.controlByName) {
+      const blocked = !this.isAllowed(name);
+      control.style.opacity = blocked ? "0.28" : name === "camera" ? "0.7" : "";
+      control.style.zIndex = "";
+    }
+    this.refreshPedals();
+    const target = highlight ? this.controlByName.get(highlight) : null;
+    if (!highlight || !target) return;
+    target.style.zIndex = "3";
+    this.focusAnimations.push(
+      target.animate(
+        [{ boxShadow: "0 0 0 0 rgba(255,210,31,0.95)" }, { boxShadow: "0 0 0 18px rgba(255,210,31,0)" }],
+        { duration: 900, iterations: Infinity },
+      ),
+    );
+    // Gas has the nitro button right above it, so its arrow comes in from the side.
+    const sideways = highlight === "gas";
+    const arrow = el(
+      "div",
+      [
+        "position:absolute",
+        "width:40px",
+        "height:40px",
+        "pointer-events:none",
+        sideways ? "right:100%;margin-right:10px;top:calc(50% - 20px)" : "left:calc(50% - 20px);bottom:100%;margin-bottom:10px",
+      ].join(";"),
+    );
+    arrow.innerHTML =
+      `<svg width="40" height="40" viewBox="0 0 36 40" style="${sideways ? "transform:rotate(-90deg)" : ""}">` +
+      '<path d="M18 37 L3 19 H12 V3 H24 V19 H33 Z" fill="#ffd21f" stroke="#000" stroke-width="2" stroke-linejoin="round"/></svg>';
+    target.appendChild(arrow);
+    this.focusArrow = arrow;
+    this.focusAnimations.push(
+      arrow.animate(
+        [
+          { transform: "translate(0,0)" },
+          { transform: sideways ? "translate(9px,0)" : "translate(0,9px)" },
+          { transform: "translate(0,0)" },
+        ],
+        { duration: 700, iterations: Infinity, easing: "ease-in-out" },
+      ),
+    );
   }
 
   /** True while a phone is held upright, behind the "rotate" animation. The race waits for this to clear. */
@@ -189,6 +260,8 @@ export class MobileInputManager {
       "BRAKE",
     );
     this.trackHeldPedals(gas, brake);
+    this.controlByName.set("gas", gas);
+    this.controlByName.set("brake", brake);
 
     // Punch and kick hug the brake, mirrored about its upper-right diagonal with the same 14 px gap
     // as between nitro and gas; nitro sits above the gas: a rider mostly
@@ -198,20 +271,30 @@ export class MobileInputManager {
       `width:66px;height:66px;bottom:123px;left:66px;background:rgba(230,70,70,0.28);border-color:#e64646;font-size:12px`,
       "PUNCH",
       () => (this.punchJustPressed = true),
+      undefined,
+      "punch",
     );
     const kick = this.buildPedal(
       `width:66px;height:66px;bottom:66px;left:123px;background:rgba(74,144,226,0.28);border-color:#4a90e2;font-size:12px`,
       "KICK",
       () => (this.kickJustPressed = true),
+      undefined,
+      "kick",
     );
     const nitro = this.buildPedal(
       `width:66px;height:66px;bottom:128px;right:35px;background:rgba(61,220,132,0.28);border-color:#3ddc84;font-size:12px`,
       "NITRO",
       () => (this.nitroJustPressed = true),
+      undefined,
+      "nitro",
     );
 
     const fullscreenButton = this.buildFullscreenButton();
     const cameraButton = this.buildCameraButton();
+    this.controlByName.set("punch", punch);
+    this.controlByName.set("kick", kick);
+    this.controlByName.set("nitro", nitro);
+    this.controlByName.set("camera", cameraButton);
 
     // Fullscreen is deliberately left out — it stays usable while paused.
     this.lockableControls = [gas, brake, punch, kick, nitro, cameraButton];
@@ -265,7 +348,10 @@ export class MobileInputManager {
       "div",
       "position:fixed;top:0;bottom:0;left:25%;width:50%;z-index:5;pointer-events:auto;touch-action:none",
     );
-    catcher.addEventListener("pointerdown", () => this.onBackgroundTap?.());
+    // No pausing during the tutorial: it has its own pacing, and its own skip button.
+    catcher.addEventListener("pointerdown", () => {
+      if (!this.allowedControls) this.onBackgroundTap?.();
+    });
     // The pause screen is up before the finger lifts, so the click the browser makes on release
     // would land on whichever pause button is under it, or near it. Cancel that click.
     catcher.addEventListener("touchend", (event) => event.preventDefault(), { passive: false });
@@ -368,6 +454,7 @@ export class MobileInputManager {
     label: string,
     onDown?: () => void,
     onUp?: () => void,
+    name?: ControlName,
   ): HTMLDivElement {
     const pedal = el(
       "div",
@@ -402,43 +489,65 @@ export class MobileInputManager {
       pedal.style.filter = down ? "brightness(1.6)" : "";
     };
     pedal.addEventListener("pointerdown", (event) => {
+      // A control the tutorial has not unlocked yet: the touch does nothing.
+      if (name && !this.isAllowed(name)) return;
       pedal.setPointerCapture(event.pointerId);
       setDown(true);
     });
-    pedal.addEventListener("pointerup", () => setDown(false));
-    pedal.addEventListener("pointercancel", () => setDown(false));
+    pedal.addEventListener("pointerup", () => {
+      if (pedal.style.filter) setDown(false);
+    });
+    pedal.addEventListener("pointercancel", () => {
+      if (pedal.style.filter) setDown(false);
+    });
     return pedal;
   }
 
   /**
    * Gas and brake count whenever a finger is on them, however it got there: landing on the button,
    * or sliding in from NITRO or from just outside. So this follows every finger on the screen by
-   * position, not by which element it first touched.
+   * position, not by which element it first touched. A finger that lands on gas or brake stays latched
+   * to it until lifted, so a thumb that drifts off the edge keeps the pedal held. NITRO is untouched:
+   * it only fires on a fresh touch that starts on it, never from a latched finger sliding over.
    */
   private trackHeldPedals(gas: HTMLElement, brake: HTMLElement): void {
-    const fingers = new Map<number, { x: number; y: number }>();
-    const isOn = (pedal: HTMLElement): boolean => {
-      if (this.paused || pedal.style.visibility === "hidden") return false;
+    const fingers = new Map<number, { x: number; y: number; latch: HTMLElement | null }>();
+    const inside = (pedal: HTMLElement, f: { x: number; y: number }): boolean => {
       const box = pedal.getBoundingClientRect();
       const x = box.left + box.width / 2;
       const y = box.top + box.height / 2;
-      return [...fingers.values()].some((f) => Math.hypot(f.x - x, f.y - y) <= box.width / 2);
+      return Math.hypot(f.x - x, f.y - y) <= box.width / 2;
+    };
+    const isOn = (pedal: HTMLElement, name: ControlName): boolean => {
+      if (this.paused || pedal.style.visibility === "hidden" || !this.isAllowed(name)) return false;
+      return [...fingers.values()].some((f) => f.latch === pedal || inside(pedal, f));
     };
     const apply = (): void => {
-      this.throttleDown = isOn(gas);
-      this.brakeDown = isOn(brake);
+      this.throttleDown = isOn(gas, "gas");
+      this.brakeDown = isOn(brake, "brake");
       gas.style.filter = this.throttleDown ? "brightness(1.6)" : "";
       brake.style.filter = this.brakeDown ? "brightness(1.6)" : "";
     };
+    this.refreshPedals = apply;
     const move = (event: PointerEvent): void => {
-      fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const prev = fingers.get(event.pointerId);
+      fingers.set(event.pointerId, { x: event.clientX, y: event.clientY, latch: prev?.latch ?? null });
+      apply();
+    };
+    const down = (event: PointerEvent): void => {
+      const f = { x: event.clientX, y: event.clientY, latch: null as HTMLElement | null };
+      if (!this.paused) {
+        if (gas.style.visibility !== "hidden" && inside(gas, f)) f.latch = gas;
+        else if (brake.style.visibility !== "hidden" && inside(brake, f)) f.latch = brake;
+      }
+      fingers.set(event.pointerId, f);
       apply();
     };
     const lift = (event: PointerEvent): void => {
       fingers.delete(event.pointerId);
       apply();
     };
-    window.addEventListener("pointerdown", move);
+    window.addEventListener("pointerdown", down);
     window.addEventListener("pointermove", (event) => {
       if (fingers.has(event.pointerId)) move(event);
     });
@@ -538,7 +647,9 @@ export class MobileInputManager {
     btn.innerHTML =
       '<svg width="22" height="18" viewBox="0 0 22 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">' +
       '<path d="M2 5h4l2-3h6l2 3h4v11H2z"/><circle cx="11" cy="10" r="3.5"/></svg>';
-    btn.addEventListener("pointerdown", () => this.onCameraTap?.());
+    btn.addEventListener("pointerdown", () => {
+      if (this.isAllowed("camera")) this.onCameraTap?.();
+    });
     return btn;
   }
 

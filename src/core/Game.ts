@@ -58,6 +58,9 @@ import {
   type BikeVisualsFactory,
 } from "../entities/BikeVisuals";
 import { LOCAL_FORWARD, LOCAL_RIGHT, WORLD_UP } from "../utils/Directions";
+import { Tutorial, TUTORIAL_CRUISE_SPEED, hasSeenTutorial, markTutorialSeen } from "./Tutorial";
+import { TutorialOverlay } from "../ui/TutorialOverlay";
+import { BUDDY_SIDE_GAP, BuddyDriver, IdleDriver } from "../ai/BuddyDriver";
 
 /**
  * Six riders on the point-to-point course — the player plus five AI opponents
@@ -117,6 +120,13 @@ interface PrebuiltWorld {
   precipitation: Precipitation | null;
 }
 
+/** The tutorial starts the player this far past the start line, clear of the parked grid. */
+const TUTORIAL_START_OFFSET = 45;
+/** How far behind the player a tutorial rider appears, before closing in alongside. */
+const BUDDY_START_BEHIND = 14;
+/** Throttle gain for the tutorial's steady cruise, per m/s of speed short of the cruise speed. */
+const CRUISE_GAIN = 0.4;
+
 /** Metres from the start line over which the player cannot be attacked. */
 const PLAYER_SAFE_DISTANCE = 200;
 
@@ -168,6 +178,13 @@ export class Game {
   private readonly pauseOverlay: HTMLDivElement;
 
   private paused = false;
+  /** The first-run tutorial while it is on, otherwise null. See `Tutorial`. */
+  private tutorial: Tutorial | null = null;
+  private readonly tutorialOverlay = new TutorialOverlay(() => this.tutorial?.skip());
+  /** The rider the tutorial has pulled alongside the player, and how many it has used so far. */
+  private buddy: Racer | null = null;
+  private buddyCount = 0;
+  private tutorialFrozen = false;
   /** Hides the pause screen's controls list again, so it opens closed each pause. */
   private hideControlsList: () => void = () => {};
   /** Previous frame's spacebar state, for edge detection — see `step`. */
@@ -340,6 +357,9 @@ export class Game {
 
   /** Starts the frame loop; called once the loading screen has reached 100%. */
   begin(): void {
+    // A first visit on a phone opens with the tutorial; `?tutorial=1` forces it for testing.
+    const forced = new URLSearchParams(window.location.search).get("tutorial") === "1";
+    if (this.mobileInput.active && (forced || !hasSeenTutorial())) this.startTutorial();
     window.requestAnimationFrame(this.tick);
   }
 
@@ -520,12 +540,13 @@ export class Game {
   }
 
   /** A pause-screen button: a circle holding a line icon, with its label underneath. */
-  private setIconLabel(button: HTMLButtonElement, icon: "play" | "gear" | "restart" | "quit", label: string, colour = "#fff", filled = false): void {
+  private setIconLabel(button: HTMLButtonElement, icon: "play" | "gear" | "restart" | "quit" | "help", label: string, colour = "#fff", filled = false): void {
     const paths: Record<typeof icon, string> = {
       play: '<polygon points="7 4 20 12 7 20" fill="currentColor"/>',
       gear:
         '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
       restart: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+      help: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
       quit: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
     };
     button.style.cssText = [
@@ -611,7 +632,14 @@ export class Game {
 
     const row = document.createElement("div");
     row.style.cssText = "display:flex;align-items:flex-start;justify-content:center;gap:12px;margin:8px 0";
-    row.append(resume, controls, restart, quit);
+    row.append(resume, controls, restart);
+    if (mobile) {
+      const tutorial = document.createElement("button");
+      this.setIconLabel(tutorial, "help", "Tutorial");
+      tutorial.addEventListener("click", () => this.startTutorial());
+      row.append(tutorial);
+    }
+    row.append(quit);
 
     overlay.append(title, row);
     const recenter = this.mobileInput.getCalibrateButton();
@@ -1017,6 +1045,9 @@ export class Game {
 
   /** Reports a landed hit — a sound, and a line in the console for tuning. */
   private onHit(hit: HitEvent): void {
+    if (this.tutorial && hit.attacker === this.player && hit.victim === this.buddy) {
+      this.tutorial.onHit(hit.kind === AttackKind.KICK ? "kick" : "punch", hit.blocked);
+    }
     if (hit.blocked) {
       const blockGain = Math.max(0, 1 - hit.victim.bike.worldPosition.distanceTo(this.player.bike.worldPosition) / 60);
       this.engineAudio.playPunch(blockGain * 0.6);
@@ -1117,6 +1148,108 @@ export class Game {
     this.flow.restart();
     this.setPaused(false);
     console.log("[Phase 8] race restarted — everyone back on the grid.");
+  }
+
+  /**
+   * Puts everyone back on the grid, then starts the player on the road 45 m past the line for the
+   * tutorial. The other riders are held on the grid until it is over; the one the tutorial needs
+   * is moved in beside the player when its step comes.
+   */
+  private startTutorial(): void {
+    if (!this.mobileInput.active) return;
+    this.restartRace();
+    this.buddy = null;
+    this.buddyCount = 0;
+    const distance = this.track.startDistance + TUTORIAL_START_OFFSET;
+    this.player.bike.teleport(this.track.spawnPoint(distance, 0, 1.0), this.track.spawnRotation(distance));
+    this.player.resetProjection();
+    this.player.updateTrackPosition(this.track);
+    this.countdown.hide();
+    this.tutorial = new Tutorial({
+      playerSpeed: () => this.player.bike.forwardSpeed,
+      gasHeld: () => this.mobileInput.throttle > 0,
+      brakeHeld: () => this.mobileInput.throttle < 0,
+      wasPressed: (control) =>
+        control === "kick"
+          ? this.mobileInput.wasKickPressed()
+          : control === "punch"
+            ? this.mobileInput.wasPunchPressed()
+            : this.mobileInput.wasNitroPressed(),
+      nitroActive: () => this.nitro.isActive,
+      spawnBuddy: (again) => this.spawnTutorialBuddy(again),
+      buddyBeside: () => this.buddyIsBeside(),
+      releaseBuddy: () => {
+        if (this.buddy) this.buddy.driver = new IdleDriver(this.buddy);
+      },
+      setFocus: (allowed, highlight) => this.mobileInput.setTutorialFocus(allowed, highlight),
+      show: (card) => (card ? this.tutorialOverlay.show(card) : this.tutorialOverlay.hide()),
+      finish: () => this.endTutorial(),
+    });
+    this.hud.setTutorialMode(true);
+    this.tutorial.start();
+  }
+
+  /** Back to a normal race, with the countdown, after the tutorial is finished or skipped. */
+  private endTutorial(): void {
+    markTutorialSeen();
+    this.tutorial = null;
+    this.buddy = null;
+    this.tutorialFrozen = false;
+    this.mobileInput.setTutorialFocus(null, null);
+    this.tutorialOverlay.hide();
+    this.hud.setTutorialMode(false);
+    this.engineAudio.setPaused(false);
+    this.restartRace();
+  }
+
+  /** Steady throttle toward the cruise speed, with the player's own tilt still steering. */
+  private cruisePlayer(): void {
+    const bike = this.player.bike;
+    const throttle = this.nitro.isActive
+      ? 1
+      : THREE.MathUtils.clamp((TUTORIAL_CRUISE_SPEED - bike.forwardSpeed) * CRUISE_GAIN, 0, 1);
+    bike.setInput(throttle, this.mobileInput.steer);
+  }
+
+  /** Moves the next opponent to just behind the player, up to speed, to close in alongside. */
+  private spawnTutorialBuddy(again: boolean): void {
+    if (!again || !this.buddy) {
+      const bots = this.racers.filter((racer) => !racer.isPlayer);
+      this.buddy = bots[this.buddyCount++ % bots.length];
+    }
+    const buddy = this.buddy;
+    const player = this.player;
+    // The side of the player with more road.
+    const side = player.lateralOffset > 0 ? -1 : 1;
+    const limit = ROAD_HALF_WIDTH - 1.5;
+    const distance = Math.max(this.track.startDistance, player.distanceAlong - BUDDY_START_BEHIND);
+    const lateral = THREE.MathUtils.clamp(player.lateralOffset + side * BUDDY_SIDE_GAP, -limit, limit);
+    if (!buddy.rider.isRiding) buddy.rider.forceRemount();
+    buddy.bike.teleport(this.track.spawnPoint(distance, lateral, 1.0), this.track.spawnRotation(distance));
+    buddy.resetProjection();
+    buddy.updateTrackPosition(this.track);
+    // Teleporting leaves the bike at rest; give it the player's speed along its own heading.
+    const heading = this.tmpKnock.copy(LOCAL_FORWARD).applyQuaternion(buddy.bike.worldQuaternion).setY(0).normalize();
+    const speed = Math.max(0, player.bike.forwardSpeed);
+    const body = buddy.bike.controller.chassisBody;
+    body.setLinvel({ x: heading.x * speed, y: 0, z: heading.z * speed }, true);
+    buddy.bike.controller.setHandbrake(false);
+    buddy.driver = new BuddyDriver(buddy, player, side);
+  }
+
+  /** The tutorial's rider is level with the player, close enough that a strike reaches, and at a matching speed. */
+  private buddyIsBeside(): boolean {
+    const buddy = this.buddy;
+    if (!buddy || !buddy.rider.isRiding) return false;
+    const player = this.player;
+    const forward = this.tmpKnock.copy(LOCAL_FORWARD).applyQuaternion(player.bike.worldQuaternion).setY(0).normalize();
+    const right = this.tmpMinimapForward.copy(LOCAL_RIGHT).applyQuaternion(player.bike.worldQuaternion).setY(0).normalize();
+    const dx = buddy.bike.worldPosition.x - player.bike.worldPosition.x;
+    const dz = buddy.bike.worldPosition.z - player.bike.worldPosition.z;
+    const along = dx * forward.x + dz * forward.z;
+    const across = Math.abs(dx * right.x + dz * right.z);
+    const speedGap = Math.abs(buddy.bike.forwardSpeed - player.bike.forwardSpeed);
+    return Math.abs(along) < 1.2 && across > 1.0 && across < 1.9 && speedGap < 2.5;
   }
 
   /** The race just ended for the player: log it, and queue the end screen. */
@@ -1262,7 +1395,19 @@ export class Game {
       return;
     }
 
-    const steps = this.accumulator.beginFrame(now);
+    let steps = this.accumulator.beginFrame(now);
+    // The tutorial holds the world still, but the frame still draws (the camera settles) and the clock drains.
+    const tutorial = this.tutorial;
+    if (tutorial?.active) {
+      tutorial.update(this.accumulator.frameDelta);
+      if (tutorial.active && tutorial.frozen) steps = 0;
+    }
+    const practice = this.tutorial?.active ?? false;
+    const frozen = practice && steps === 0 && (this.tutorial?.frozen ?? false);
+    if (frozen !== this.tutorialFrozen) {
+      this.tutorialFrozen = frozen;
+      this.engineAudio.setPaused(frozen);
+    }
 
     for (let i = 0; i < steps; i++) {
       if (this.input.wasJustPressed("KeyO")) this.setAutopilot(!this.autopilotEngaged);
@@ -1276,7 +1421,21 @@ export class Game {
       if (import.meta.env.DEV && this.input.wasJustPressed("KeyH")) this.hud.toggleDebug();
 
       const phase = this.flow.current;
-      if (phase === RacePhase.COUNTDOWN) {
+      if (practice) {
+        // Practice: the player and the tutorial's rider are loose; everyone else waits on the grid.
+        const live = (racer: Racer): boolean => racer === this.player || racer === this.buddy;
+        for (const racer of this.racers) {
+          racer.bike.controller.setHandbrake(!live(racer));
+          if (!live(racer)) {
+            racer.rider.tick(FIXED_DT);
+            racer.bike.setInput(0, 0);
+          }
+        }
+        this.nitro.tick(FIXED_DT);
+        for (const racer of this.racers) if (live(racer)) racer.tickDriver(FIXED_DT);
+        if (this.tutorial?.cruise && this.player.rider.isRiding) this.cruisePlayer();
+        this.player.bike.controller.setBoost(this.nitro.isActive, this.nitro.isTurbo, this.nitro.isHyper);
+      } else if (phase === RacePhase.COUNTDOWN) {
         // Bikes sit on the grid with the engines idling and the brakes on:
         // physics runs so the suspension settles, but nobody — player or
         // bot — gets the controls, and nobody rolls if the grid is on a grade.
@@ -1303,7 +1462,7 @@ export class Game {
       this.mobileInput.endStep();
 
       for (const racer of this.racers) racer.updateTrackPosition(this.track);
-      if (phase !== RacePhase.COUNTDOWN) {
+      if (phase !== RacePhase.COUNTDOWN || practice) {
         this.raceClock += FIXED_DT;
         const graceElapsed = this.flow.raceElapsed > STUCK_GRACE_SECONDS;
         // Track positions are current for this step; sampling before the
@@ -1323,7 +1482,8 @@ export class Game {
       }
 
       const order = this.standings();
-      const ended = this.flow.tick(FIXED_DT, {
+      // The countdown and the race clock wait until the tutorial is over.
+      const ended = practice ? false : this.flow.tick(FIXED_DT, {
         playerFinished: this.player.hasFinished,
         playerPosition: order.indexOf(this.player) + 1,
         firstFinishTime: this.firstFinishTime(),
@@ -1365,7 +1525,7 @@ export class Game {
     // The traffic light by the start line: red, then amber for the last two seconds, then green.
     const phaseNow = this.flow.current;
     const light =
-      phaseNow === RacePhase.COUNTDOWN ? (this.flow.countdown > 2 ? "red" : "yellow") : phaseNow === RacePhase.RACING ? "green" : "off";
+      practice ? "off" : phaseNow === RacePhase.COUNTDOWN ? (this.flow.countdown > 2 ? "red" : "yellow") : phaseNow === RacePhase.RACING ? "green" : "off";
     this.builtTrack.setStartLight(light);
     if (light !== this.lastStartLight) {
       if (light === "yellow") this.engineAudio.playBlip();
@@ -1380,6 +1540,8 @@ export class Game {
     if (this.flow.current === RacePhase.FINISHED) {
       this.countdown.hide();
       this.endScreen.updateStandings(this.endScreenStandings());
+    } else if (practice) {
+      this.countdown.hide();
     } else {
       this.countdown.update(this.flow.countdown, this.flow.raceElapsed);
     }

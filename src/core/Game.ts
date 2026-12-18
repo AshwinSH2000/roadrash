@@ -1169,6 +1169,10 @@ export class Game {
       playerSpeed: () => this.player.bike.forwardSpeed,
       gasHeld: () => this.mobileInput.throttle > 0,
       brakeHeld: () => this.mobileInput.throttle < 0,
+      steer: () => this.mobileInput.steer,
+      tiltReady: () => this.mobileInput.tiltReady,
+      enableTilt: () => this.mobileInput.requestTilt(),
+      recenterTilt: () => this.mobileInput.recenter(),
       wasPressed: (control) =>
         control === "kick"
           ? this.mobileInput.wasKickPressed()

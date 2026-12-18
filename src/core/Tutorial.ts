@@ -7,6 +7,7 @@ import type { TutorialCard } from "../ui/TutorialOverlay";
  *
  *   GAS   hold gas to get moving          (game held until the first press)
  *   BRAKE press brake to slow down        (held until the first press)
+ *   STEER tilt the phone both ways        (world runs; waits for a tilt each way)
  *   KICK  a rider pulls alongside, kick   (held until the first press)
  *   PUNCH a second rider, punch           (held until the first press)
  *   NITRO press nitro
@@ -48,13 +49,26 @@ const ARRIVAL_TIMEOUT = 7;
 const NITRO_WATCH_SECONDS = 2.5;
 const FINISH_SECONDS = 2.2;
 
-const TOTAL_STEPS = 5;
+/** Steering value (-1..1) that counts as a tilt to that side: about 11 degrees from straight ahead. */
+const TILT_THRESHOLD = 0.45;
+/** The steer step moves on after this long even if tilt never registers, e.g. a device with no sensor. */
+const STEER_TIMEOUT = 25;
+const STEER_PRAISE_SECONDS = 1;
+
+const TOTAL_STEPS = 6;
 
 export interface TutorialHost {
   /** Player's forward speed, m/s. */
   playerSpeed(): number;
   gasHeld(): boolean;
   brakeHeld(): boolean;
+  /** Tilt steering, -1 (left) .. 1 (right). */
+  steer(): number;
+  tiltReady(): boolean;
+  /** Switches tilt on; called straight from a tap on the card's button. */
+  enableTilt(): void;
+  /** Takes the way the phone is held now as straight ahead. */
+  recenterTilt(): void;
   /** A tap of this control is waiting to be used. Does not consume it. */
   wasPressed(control: "kick" | "punch" | "nitro"): boolean;
   nitroActive(): boolean;
@@ -75,6 +89,8 @@ type Stage =
   | "gas-run"
   | "brake-wait"
   | "brake-run"
+  | "steer-run"
+  | "steer-done"
   | "kick-arrive"
   | "kick-wait"
   | "kick-run"
@@ -92,6 +108,9 @@ export class Tutorial {
   private timer = 0;
   private running = false;
   private hit = false;
+  private tiltedLeft = false;
+  private tiltedRight = false;
+  private tiltWasReady = false;
 
   constructor(private readonly host: TutorialHost) {}
 
@@ -142,7 +161,14 @@ export class Tutorial {
         if (host.brakeHeld()) this.enter("brake-run");
         break;
       case "brake-run":
-        if (host.playerSpeed() <= BRAKE_TARGET_SPEED) this.enter("kick-arrive");
+        if (host.playerSpeed() <= BRAKE_TARGET_SPEED) this.enter("steer-run");
+        break;
+      case "steer-run":
+        this.updateSteer(dt);
+        break;
+      case "steer-done":
+        this.timer += dt;
+        if (this.timer >= STEER_PRAISE_SECONDS) this.enter("kick-arrive");
         break;
       case "kick-arrive":
         if (this.arrived(dt)) this.enter("kick-wait");
@@ -184,6 +210,36 @@ export class Tutorial {
     }
   }
 
+  /** Watches for a tilt each way, and for tilt being switched on, redrawing the card when either changes. */
+  private updateSteer(dt: number): void {
+    this.timer += dt;
+    const steer = this.host.steer();
+    const ready = this.host.tiltReady();
+    const leftBefore = this.tiltedLeft;
+    const rightBefore = this.tiltedRight;
+    if (ready && steer <= -TILT_THRESHOLD) this.tiltedLeft = true;
+    if (ready && steer >= TILT_THRESHOLD) this.tiltedRight = true;
+    if (ready !== this.tiltWasReady || leftBefore !== this.tiltedLeft || rightBefore !== this.tiltedRight) {
+      this.tiltWasReady = ready;
+      if (ready && !this.tiltedLeft && !this.tiltedRight) this.host.recenterTilt();
+      this.showSteerCard();
+    }
+    if ((this.tiltedLeft && this.tiltedRight) || this.timer >= STEER_TIMEOUT) this.enter("steer-done");
+  }
+
+  private showSteerCard(): void {
+    const ready = this.host.tiltReady();
+    this.host.show({
+      step: 3,
+      total: TOTAL_STEPS,
+      title: "STEER",
+      body: ready ? "Tilt your phone left and right" : "Tilt steering is off. Switch it on, then tilt your phone",
+      dim: false,
+      tilt: { left: this.tiltedLeft, right: this.tiltedRight },
+      action: ready ? undefined : { label: "Enable tilt", onTap: () => this.host.enableTilt() },
+    });
+  }
+
   /** Counts the wait for a rider to pull alongside; true once they have. Re-sends a rider that never gets there. */
   private arrived(dt: number): boolean {
     this.timer += dt;
@@ -208,6 +264,8 @@ export class Tutorial {
     this.stage = stage;
     this.timer = 0;
     this.hit = false;
+    this.tiltedLeft = false;
+    this.tiltedRight = false;
     const host = this.host;
     const card = (step: number, title: string, body: string, dim: boolean): void =>
       host.show({ step, total: TOTAL_STEPS, title, body, dim });
@@ -228,53 +286,63 @@ export class Tutorial {
         host.setFocus(["brake"], null);
         card(2, "BRAKE", "Keep holding BRAKE", false);
         break;
+      case "steer-run":
+        host.setFocus([], null);
+        this.tiltWasReady = host.tiltReady();
+        if (this.tiltWasReady) host.recenterTilt();
+        this.showSteerCard();
+        break;
+      case "steer-done":
+        host.setFocus([], null);
+        card(3, "NICE!", "You are steering", false);
+        break;
       case "kick-arrive":
         host.setFocus([], null);
         host.spawnBuddy(false);
-        card(3, "KICK", "A rider is coming up beside you…", false);
+        card(4, "KICK", "A rider is coming up beside you…", false);
         break;
       case "kick-wait":
         host.setFocus(["kick"], "kick");
-        card(3, "KICK", "Tap KICK to knock the rider off", true);
+        card(4, "KICK", "Tap KICK to knock the rider off", true);
         break;
       case "kick-run":
         host.setFocus(["kick"], "kick");
-        card(3, "KICK", "Tap KICK to knock the rider off", false);
+        card(4, "KICK", "Tap KICK to knock the rider off", false);
         break;
       case "kick-done":
         host.setFocus([], null);
         host.releaseBuddy();
-        card(3, "NICE KICK!", "Down he goes", false);
+        card(4, "NICE KICK!", "Down he goes", false);
         break;
       case "punch-arrive":
         host.setFocus([], null);
         host.spawnBuddy(false);
-        card(4, "PUNCH", "Another rider is on the way…", false);
+        card(5, "PUNCH", "Another rider is on the way…", false);
         break;
       case "punch-wait":
         host.setFocus(["punch"], "punch");
-        card(4, "PUNCH", "Tap PUNCH to hit this one", true);
+        card(5, "PUNCH", "Tap PUNCH to hit this one", true);
         break;
       case "punch-run":
         host.setFocus(["punch"], "punch");
-        card(4, "PUNCH", "Tap PUNCH to hit this one", false);
+        card(5, "PUNCH", "Tap PUNCH to hit this one", false);
         break;
       case "punch-done":
         host.setFocus([], null);
         host.releaseBuddy();
-        card(4, "NICE PUNCH!", "Another one off the bike", false);
+        card(5, "NICE PUNCH!", "Another one off the bike", false);
         break;
       case "nitro-wait":
         host.setFocus(["nitro"], "nitro");
-        card(5, "NITRO", "Tap NITRO for a burst of speed", true);
+        card(6, "NITRO", "Tap NITRO for a burst of speed", true);
         break;
       case "nitro-run":
         host.setFocus(["nitro"], null);
-        card(5, "NITRO", "Hold on!", false);
+        card(6, "NITRO", "Hold on!", false);
         break;
       case "finish":
         host.setFocus([], null);
-        card(5, "YOU'RE READY", "Get set for the race", false);
+        card(6, "YOU'RE READY", "Get set for the race", false);
         break;
     }
   }

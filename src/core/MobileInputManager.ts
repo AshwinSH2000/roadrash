@@ -140,6 +140,16 @@ export class MobileInputManager {
     return this.nitroJustPressed;
   }
 
+  /** Whether tilt steering is switched on (on iOS that waits for a tap). */
+  get tiltReady(): boolean {
+    return this.tiltGranted;
+  }
+
+  /** Switches tilt on, or re-zeros it. On iOS this must be called straight from a tap. */
+  requestTilt(): void {
+    void this.onCalibrateTap();
+  }
+
   private isAllowed(name: ControlName): boolean {
     return !this.allowedControls || this.allowedControls.has(name);
   }

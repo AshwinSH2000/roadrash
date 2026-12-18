@@ -8,6 +8,10 @@ export interface TutorialCard {
   body: string;
   /** Darken the world behind the controls: the game is held still, waiting for the player. */
   dim: boolean;
+  /** Show the tilt-your-phone picture, with a tick for each way the player has tilted so far. */
+  tilt?: { left: boolean; right: boolean };
+  /** A button under the text, e.g. to switch tilt on. */
+  action?: { label: string; onTap: () => void };
 }
 
 /**
@@ -23,6 +27,11 @@ export class TutorialOverlay {
   private readonly title: HTMLDivElement;
   private readonly body: HTMLDivElement;
   private readonly skip: HTMLButtonElement;
+  private readonly tiltBox: HTMLDivElement;
+  private readonly tiltLeft: HTMLDivElement;
+  private readonly tiltRight: HTMLDivElement;
+  private readonly action: HTMLButtonElement;
+  private onAction: (() => void) | null = null;
 
   constructor(onSkip: () => void) {
     // Under the touch controls (z-index 15) so the control being taught stays bright.
@@ -58,7 +67,39 @@ export class TutorialOverlay {
     this.dots = el("div", "display:flex;gap:6px;margin-bottom:2px");
     this.title = el("div", "font-weight:800;font-size:20px;letter-spacing:0.12em;color:#ffd21f");
     this.body = el("div", "font-weight:600;font-size:14px;line-height:1.3");
-    this.card.append(this.dots, this.title, this.body);
+    // A phone that rocks left and right, with a tick on each side once the player has tilted that way.
+    this.tiltBox = el("div", "display:none;align-items:center;gap:14px;margin-top:4px");
+    this.tiltLeft = el("div", "font-weight:800;font-size:13px;letter-spacing:0.08em;opacity:0.6");
+    this.tiltRight = el("div", "font-weight:800;font-size:13px;letter-spacing:0.08em;opacity:0.6");
+    const phone = el("div", "width:44px;height:44px;display:flex;align-items:center;justify-content:center");
+    phone.innerHTML =
+      '<svg width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round">' +
+      '<rect x="4" y="12" width="36" height="20" rx="4"/><circle cx="35" cy="22" r="1.6" fill="#fff"/></svg>';
+    phone.firstElementChild!.animate(
+      [{ transform: "rotate(-22deg)" }, { transform: "rotate(22deg)" }],
+      { duration: 900, iterations: Infinity, direction: "alternate", easing: "ease-in-out" },
+    );
+    this.tiltBox.append(this.tiltLeft, phone, this.tiltRight);
+    this.action = el(
+      "button",
+      [
+        "display:none",
+        "pointer-events:auto",
+        "appearance:none",
+        "margin-top:6px",
+        "padding:8px 16px",
+        "border-radius:8px",
+        "background:#ffd21f",
+        "color:#111",
+        "border:none",
+        `font:800 13px/1 ${DISPLAY}`,
+        "letter-spacing:0.1em",
+        "text-transform:uppercase",
+        "-webkit-tap-highlight-color:transparent",
+      ].join(";"),
+    );
+    this.action.addEventListener("click", () => this.onAction?.());
+    this.card.append(this.dots, this.title, this.body, this.tiltBox, this.action);
 
     this.skip = el(
       "button",
@@ -94,6 +135,18 @@ export class TutorialOverlay {
     this.dim.style.display = card.dim ? "block" : "none";
     this.title.textContent = card.title;
     this.body.textContent = card.body;
+    this.tiltBox.style.display = card.tilt ? "flex" : "none";
+    if (card.tilt) {
+      this.tiltLeft.textContent = `${card.tilt.left ? "\u2714" : "\u25C0"} LEFT`;
+      this.tiltRight.textContent = `RIGHT ${card.tilt.right ? "\u2714" : "\u25B6"}`;
+      this.tiltLeft.style.opacity = card.tilt.left ? "1" : "0.6";
+      this.tiltLeft.style.color = card.tilt.left ? "#3ddc84" : "#fff";
+      this.tiltRight.style.opacity = card.tilt.right ? "1" : "0.6";
+      this.tiltRight.style.color = card.tilt.right ? "#3ddc84" : "#fff";
+    }
+    this.onAction = card.action?.onTap ?? null;
+    this.action.style.display = card.action ? "block" : "none";
+    if (card.action) this.action.textContent = card.action.label;
     this.dots.replaceChildren(
       ...Array.from({ length: card.total }, (_, i) =>
         el(
